@@ -1,5 +1,6 @@
 <script setup>
 import { computed, ref } from "vue";
+import { flagEmoji } from "@/lib/country.js";
 
 const props = defineProps({
   isOpen: Boolean,
@@ -244,6 +245,16 @@ const isAligned = (authDomain, record) => {
                   <span class="font-mono">{{
                     record.Row?.SourceIP || "N/A"
                   }}</span>
+                  <span
+                    v-if="record.Row?.CountryCode"
+                    class="record-country"
+                    :title="record.Row.CountryCode"
+                  >
+                    <span v-if="flagEmoji(record.Row.CountryCode)">{{
+                      flagEmoji(record.Row.CountryCode)
+                    }}</span>
+                    {{ record.Row.CountryName || record.Row.CountryCode }}
+                  </span>
                 </div>
                 <span class="record-count"
                   >{{ record.Row?.Count || 0 }} messages</span
@@ -683,6 +694,13 @@ const isAligned = (authDomain, record) => {
 
 .record-ip svg {
   color: var(--text-muted);
+}
+
+.record-country {
+  color: var(--text-muted);
+  font-size: 0.8125rem;
+  font-weight: 400;
+  white-space: nowrap;
 }
 
 .record-count {

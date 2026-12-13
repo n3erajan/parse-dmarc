@@ -28,6 +28,7 @@ type Config struct {
 	Maildir     MaildirConfig  `json:"maildir"`
 	Database    DatabaseConfig `json:"database"`
 	Server      ServerConfig   `json:"server"`
+	GeoIP       GeoIPConfig    `json:"geoip"`
 }
 
 // IMAPConfig holds IMAP server configuration
@@ -86,6 +87,32 @@ type ServerConfig struct {
 	// Host is omitted from a sample config on purpose: the JSON file overrides
 	// the environment, so pinning it there would silently beat SERVER_HOST.
 	Host string `json:"host,omitempty" env:"SERVER_HOST" envDefault:""`
+
+	// HTTP Basic authentication for the dashboard and its API. When a
+	// username and a password (or password hash) are set, every route except
+	// /healthz and /readyz requires them. Left empty, the dashboard stays
+	// open as before, so put it behind a proxy or VPN in that case.
+	// AuthPasswordHash is a bcrypt hash (for example from
+	// `htpasswd -bnBC 10 <user> <password>`); when both are set the hash
+	// wins and the plaintext password is ignored.
+	AuthUsername     string `json:"auth_username,omitempty" env:"SERVER_AUTH_USERNAME"`
+	AuthPassword     string `json:"auth_password,omitempty" env:"SERVER_AUTH_PASSWORD"`
+	AuthPasswordHash string `json:"auth_password_hash,omitempty" env:"SERVER_AUTH_PASSWORD_HASH"`
+}
+
+// AuthEnabled reports whether dashboard authentication is configured.
+func (s ServerConfig) AuthEnabled() bool {
+	return s.AuthUsername != "" && (s.AuthPassword != "" || s.AuthPasswordHash != "")
+}
+
+// GeoIPConfig holds the optional country-database configuration. Country
+// lookup is a display enrichment only: with no database the dashboard still
+// works, its country fields simply stay empty.
+type GeoIPConfig struct {
+	// CountryDBPath is an MMDB file with per-IP country data (MaxMind
+	// GeoLite2-Country, DB-IP lite, ...). Empty means: try the usual
+	// install locations (see internal/geoip) and otherwise stay disabled.
+	CountryDBPath string `json:"country_db_path" env:"GEOIP_COUNTRY_DB_PATH"`
 }
 
 func defaultDBPath() (string, error) {
@@ -212,6 +239,12 @@ func GenerateSample(path string) error {
 		},
 		Server: ServerConfig{
 			Port: 8080,
+		},
+		// Empty by design: an operator either points this at a country
+		// MMDB they downloaded, or leaves it empty and lets the usual
+		// install locations be probed (see internal/geoip).
+		GeoIP: GeoIPConfig{
+			CountryDBPath: "",
 		},
 	}
 

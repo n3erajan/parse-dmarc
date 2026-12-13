@@ -111,6 +111,12 @@ type TopSourceIP struct {
 	Count    int    `json:"count"`
 	Pass     int    `json:"pass"`
 	Fail     int    `json:"fail"`
+
+	// CountryCode/CountryName are display enrichment filled in by the API
+	// layer from its GeoIP resolver; the store itself knows nothing about
+	// countries. Empty when no country database is configured.
+	CountryCode string `json:"country_code,omitempty"`
+	CountryName string `json:"country_name,omitempty"`
 }
 
 func (s *Storage) SaveReport(feedback *parser.Feedback) error {
@@ -301,7 +307,20 @@ func (s *Storage) GetStatistics() (*Statistics, error) {
 }
 
 func (s *Storage) GetTopSourceIPs(limit int) ([]TopSourceIP, error) {
-	rows, err := s.db.Query(`
+	return s.topSourceIPs(limit)
+}
+
+// GetSourceIPStats returns per-IP totals for every source IP, for callers
+// that aggregate further (the API groups these by country for the map).
+func (s *Storage) GetSourceIPStats() ([]TopSourceIP, error) {
+	return s.topSourceIPs(-1)
+}
+
+// topSourceIPs runs the shared per-IP aggregation. A negative limit means
+// "no LIMIT clause"; the value is bound as a query parameter when present,
+// never formatted into the SQL.
+func (s *Storage) topSourceIPs(limit int) ([]TopSourceIP, error) {
+	query := `
 		SELECT
 			source_ip,
 			SUM(count) as total_count,
@@ -309,16 +328,20 @@ func (s *Storage) GetTopSourceIPs(limit int) ([]TopSourceIP, error) {
 			SUM(CASE WHEN (dkim_result != 'pass' AND spf_result != 'pass') THEN count ELSE 0 END) as fail_count
 		FROM records
 		GROUP BY source_ip
-		ORDER BY total_count DESC
-		LIMIT ?
-	`, limit)
+		ORDER BY total_count DESC`
+	args := []any{}
+	if limit >= 0 {
+		query += "\n\t\tLIMIT ?"
+		args = append(args, limit)
+	}
 
+	rows, err := s.db.Query(query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("query top source IPs: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 
-	var results []TopSourceIP
+	results := []TopSourceIP{}
 	for rows.Next() {
 		var r TopSourceIP
 		if err := rows.Scan(&r.SourceIP, &r.Count, &r.Pass, &r.Fail); err != nil {

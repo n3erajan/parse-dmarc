@@ -40,12 +40,13 @@ When your DMARC record carries a `rua=` address, mail receivers such as Google, 
 - Parses gzip, zip and raw XML, with a 16 MB decompression cap per report.
 - Stores everything in one SQLite file. No database server, no JVM.
 - Shows pass rate, message volume and top sending sources, and opens any report down to its raw records.
+- With a country database configured, shows each source IP's country and a world map of where mail — and failures — come from. Optional HTTP Basic auth can protect the dashboard.
 - Generates your `_dmarc` TXT record from a form.
 - Exposes 28 Prometheus metrics and ships a Grafana dashboard.
 - Serves an MCP server, so an AI assistant can query your reports.
 - Dark mode. One static binary in a minimal container image.
 
-It reads aggregate (RUA) reports only. Failure reports (RUF), TLS-RPT, alerting, login and multi-mailbox intake are not built; see [Roadmap and contributing](#roadmap-and-contributing).
+It reads aggregate (RUA) reports only. Failure reports (RUF), TLS-RPT, alerting and multi-mailbox intake are not built; see [Roadmap and contributing](#roadmap-and-contributing).
 
 ## Run it
 
@@ -141,6 +142,10 @@ Every setting in this table is an environment variable or a key in `config.json`
 | Maildir deadletter mailbox      | `IMAP_DEADLETTER_BOX`            | `DEADLETTER`                                                 |
 | Database file                   | `DATABASE_PATH`                  | `~/.parse-dmarc/db.sqlite`, `/data/parse-dmarc.db` in Docker |
 | HTTP listen                     | `SERVER_HOST`, `SERVER_PORT`     | `127.0.0.1`, `8080`, `0.0.0.0` in Docker                     |
+| Dashboard auth username         | `SERVER_AUTH_USERNAME`           | unset (auth off)                                             |
+| Dashboard auth password         | `SERVER_AUTH_PASSWORD`           | unset                                                        |
+| Dashboard auth password (hash)  | `SERVER_AUTH_PASSWORD_HASH`      | unset; bcrypt, wins over the plaintext password              |
+| Country database (MMDB file)    | `GEOIP_COUNTRY_DB_PATH`          | unset; usual install locations are probed, then disabled     |
 | Seconds between fetches         | `FETCH_INTERVAL`                 | `300`                                                        |
 | Seconds to drain on shutdown    | `SHUTDOWN_TIMEOUT_SECONDS`       | `10`                                                         |
 | Log level                       | `LOG_LEVEL`                      | `info`                                                       |
@@ -158,6 +163,10 @@ An IMAP server whose certificate comes from your own CA fails with `x509: certif
 
 On a host that already receives the reports, point `MAILDIR_PATH` at the Maildir (for example `/var/mail/dmarc/Maildir`) and no IMAP settings are needed: every fetch reads `<MAILDIR_PATH>/new` and moves each message to `<MAILDIR_PATH>/cur` once it has been parsed. The messages are read as whole emails, exactly as Postfix or Courier deliver them. A message no report can be read from, or whose report does not parse, is moved to `<MAILDIR_PATH>/DEADLETTER` (`IMAP_DEADLETTER_BOX`) instead, so an operator sees what the parser dropped.
 
+Dashboard authentication is HTTP Basic auth, off until both halves are set: `SERVER_AUTH_USERNAME` plus `SERVER_AUTH_PASSWORD`, or the same username with `SERVER_AUTH_PASSWORD_HASH` holding a bcrypt hash (`htpasswd -bnBC 10 <user> <password>` prints `user:hash`; take the hash part). The hash wins when both are set. It protects the dashboard, `/api/*` and `/metrics`; `/healthz` and `/readyz` stay open because they carry no report data and probes cannot send a password. A browser prompts once and then reuses the credentials for the app and its API calls; a Prometheus scrape needs the same credentials under `basic_auth`. Setting only one half is a startup error rather than a silently open dashboard. Basic auth sends the credentials with every request, so serve it over HTTPS, a VPN or an SSH tunnel — not plain HTTP on the open internet.
+
+Country lookup shows where each sending IP is registered: the top-sources list and report records carry the country next to the IP, and the dashboard's world map (right of the sources list) highlights every country that sent mail — red where some of it failed, green where it all passed — with failed/total counts on hover. Point `geoip.country_db_path` in `config.json` (or `GEOIP_COUNTRY_DB_PATH`, alias `GEOIP_DB_PATH`) at a country MMDB file you downloaded, for example MaxMind's free GeoLite2-Country (account required) or DB-IP's country lite. The file is not bundled — its licence and update cadence are yours — so download it, keep it updated, and in Docker mount it and set the path (`-v ./GeoLite2-Country.mmdb:/data/GeoLite2-Country.mmdb:ro -e GEOIP_COUNTRY_DB_PATH=/data/GeoLite2-Country.mmdb`). Left empty, the usual locations are probed (`/usr/share/GeoIP/`, `/var/lib/parse-dmarc/`, `~/.parse-dmarc/`, `./`) and lookup stays off when none is found, leaving the country fields empty and the map grey. A country's totals come from `GET /api/countries`. Anycast and hosting ranges many databases label with a provider name instead of an ISO country are shown as Unknown rather than guessed, and a country's location is where the IP is registered, not where a person sent the mail.
+
 | Flag                        | What it does                                                                                  |
 | --------------------------- | --------------------------------------------------------------------------------------------- |
 | `--fetch-once`              | Fetch, parse, store, exit. For cron.                                                          |
@@ -173,7 +182,7 @@ On a host that already receives the reports, point `MAILDIR_PATH` at the Maildir
 
 `parse-dmarc --mcp` exposes the same data to an AI assistant over the Model Context Protocol: nine tools, from `get_statistics` to `parse_dmarc_report`, over stdio or HTTP with optional OAuth2. Setup and the tool list are in [docs/MCP.md](docs/MCP.md).
 
-The HTTP API behind the dashboard is five `GET` routes: `/api/statistics`, `/api/reports`, `/api/reports/{id}`, `/api/top-sources` and `/api/version`. None of them has authentication, so keep the port behind your reverse proxy or VPN. `/healthz` answers 200 while the process serves HTTP and `/readyz` 200 while the database answers too (503 otherwise), for liveness and readiness probes.
+The HTTP API behind the dashboard is six `GET` routes: `/api/statistics`, `/api/reports`, `/api/reports/{id}`, `/api/top-sources`, `/api/countries` and `/api/version`. Set `SERVER_AUTH_USERNAME` with `SERVER_AUTH_PASSWORD` (or `SERVER_AUTH_PASSWORD_HASH`) to require HTTP Basic auth for them and for the dashboard itself; without it they are open, so keep the port behind your reverse proxy or VPN. `/healthz` answers 200 while the process serves HTTP and `/readyz` 200 while the database answers too (503 otherwise), for liveness and readiness probes.
 
 To serve the dashboard under a path such as `https://example.com/dmarc/`, have the proxy strip the prefix before forwarding, for example nginx's `location /dmarc/ { proxy_pass http://127.0.0.1:8080/; }` ([full example](contrib/nginx/default.conf)). The dashboard loads its assets and API relative to the page, so it needs no setting of its own.
 
@@ -181,16 +190,16 @@ To serve the dashboard under a path such as `https://example.com/dmarc/`, have t
 
 Two products, one maker, separate codebases. Parse DMARC is the whole of this repository: no enterprise directory, nothing to unlock. DMARCguard is a hosted, proprietary service that reads the reports for you and tells you what to change.
 
-|                 | Parse DMARC                                     | DMARCguard                                                                                                                                                             |
-| --------------- | ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Who runs it     | You: a binary or container, a mailbox, a volume | We do                                                                                                                                                                  |
-| What it reads   | DMARC aggregate reports                         | DMARC aggregate reports, TLS-RPT reports, failure reports on Pro, and DNS checks for 9 protocols: DMARC, SPF, DKIM, BIMI, MTA-STS, TLS-RPT, ARC, DANE, ARF (7 on Free) |
-| Sending sources | IP addresses                                    | 170 named senders, Mailchimp or SendGrid rather than an IP, each with the DNS change that fixes it                                                                     |
-| Alerts          | Prometheus rules you write                      | Email on Free; Slack, Teams, Discord and webhooks on Pro                                                                                                               |
-| Retention       | Whatever your disk holds                        | 30 days on Free, 1 year on Pro                                                                                                                                         |
-| Access control  | None; keep it behind your proxy                 | Accounts and 2FA; SAML SSO on Pro                                                                                                                                      |
-| Support         | GitHub issues                                   | Email                                                                                                                                                                  |
-| Price           | $0, Apache-2.0                                  | Free for 2 domains, no credit card. Pro is $29/month including 2 domains                                                                                               |
+|                 | Parse DMARC                                              | DMARCguard                                                                                                                                                             |
+| --------------- | -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Who runs it     | You: a binary or container, a mailbox, a volume          | We do                                                                                                                                                                  |
+| What it reads   | DMARC aggregate reports                                  | DMARC aggregate reports, TLS-RPT reports, failure reports on Pro, and DNS checks for 9 protocols: DMARC, SPF, DKIM, BIMI, MTA-STS, TLS-RPT, ARC, DANE, ARF (7 on Free) |
+| Sending sources | IP addresses                                             | 170 named senders, Mailchimp or SendGrid rather than an IP, each with the DNS change that fixes it                                                                     |
+| Alerts          | Prometheus rules you write                               | Email on Free; Slack, Teams, Discord and webhooks on Pro                                                                                                               |
+| Retention       | Whatever your disk holds                                 | 30 days on Free, 1 year on Pro                                                                                                                                         |
+| Access control  | Optional HTTP Basic auth; keep behind your proxy for TLS | Accounts and 2FA; SAML SSO on Pro                                                                                                                                      |
+| Support         | GitHub issues                                            | Email                                                                                                                                                                  |
+| Price           | $0, Apache-2.0                                           | Free for 2 domains, no credit card. Pro is $29/month including 2 domains                                                                                               |
 
 Run Parse DMARC when you want the data on your own disk and one mailbox to watch. Use DMARCguard when you want the reports read for you, or you have more domains than evenings.
 

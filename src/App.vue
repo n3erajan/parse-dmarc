@@ -3,15 +3,18 @@ import { computed, onMounted, onUnmounted, ref } from "vue";
 import DashboardHero from "./components/dashboard/DashboardHero.vue";
 import RecentReports from "./components/dashboard/RecentReports.vue";
 import ReportDrawer from "./components/dashboard/ReportDrawer.vue";
+import WorldMap from "./components/dashboard/WorldMap.vue";
 import DnsGenerator from "./components/tools/DnsGenerator.vue";
 import SettingsModal from "./components/settings/SettingsModal.vue";
 import {
   getStatistics,
   getTopSources,
+  getCountries,
   getReports,
   getReportById,
   getVersion,
 } from "./lib/api.js";
+import { flagEmoji } from "./lib/country.js";
 import { useThemeStore } from "./stores";
 import "./assets/base.css";
 
@@ -21,6 +24,7 @@ const themeStore = useThemeStore();
 // State
 const statistics = ref(null);
 const topSources = ref([]);
+const countries = ref([]);
 const reports = ref([]);
 const selectedReport = ref(null);
 const loading = ref(true);
@@ -50,6 +54,14 @@ const fetchTopSources = async () => {
   }
 };
 
+const fetchCountries = async () => {
+  try {
+    countries.value = await getCountries();
+  } catch (error) {
+    console.error("Failed to fetch countries:", error);
+  }
+};
+
 const fetchReports = async () => {
   try {
     reports.value = await getReports({ limit: 20 });
@@ -60,7 +72,12 @@ const fetchReports = async () => {
 
 const loadData = async () => {
   loading.value = true;
-  await Promise.all([fetchStatistics(), fetchTopSources(), fetchReports()]);
+  await Promise.all([
+    fetchStatistics(),
+    fetchTopSources(),
+    fetchCountries(),
+    fetchReports(),
+  ]);
   loading.value = false;
 };
 
@@ -309,8 +326,8 @@ onUnmounted(() => {
             @refresh="refreshData"
           />
 
-          <!-- Top Sending Sources -->
-          <section class="section">
+          <!-- Top Sending Sources + country map -->
+          <section class="section sources-map-grid">
             <div class="card sources-card">
               <h2 class="section-title">
                 <svg
@@ -335,7 +352,23 @@ onUnmounted(() => {
                   :key="source.source_ip"
                   class="source-item"
                 >
-                  <div class="source-ip font-mono">{{ source.source_ip }}</div>
+                  <div class="source-id">
+                    <div class="source-ip font-mono">
+                      {{ source.source_ip }}
+                    </div>
+                    <div
+                      class="source-country"
+                      :class="{ unknown: !source.country_code }"
+                    >
+                      <template v-if="source.country_code">
+                        <span v-if="flagEmoji(source.country_code)">{{
+                          flagEmoji(source.country_code)
+                        }}</span>
+                        {{ source.country_name || source.country_code }}
+                      </template>
+                      <template v-else>Unknown country</template>
+                    </div>
+                  </div>
                   <div class="source-stats">
                     <div class="source-count">
                       {{ formatNumber(source.count) }} messages
@@ -375,6 +408,8 @@ onUnmounted(() => {
                 </p>
               </div>
             </div>
+
+            <WorldMap :countries="countries" />
           </section>
 
           <!-- Recent Reports Table -->
@@ -672,9 +707,18 @@ onUnmounted(() => {
   padding: 20px;
 }
 
+/* --- Sources + Map Layout --- */
+.sources-map-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 24px;
+  align-items: start;
+}
+
 /* --- Sources Card --- */
 .sources-card {
   padding: 20px;
+  min-width: 0;
 }
 
 .sources-card .section-title {
@@ -700,11 +744,29 @@ onUnmounted(() => {
   border: 1px solid var(--border-subtle);
 }
 
+.source-id {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 180px;
+  flex-shrink: 0;
+}
+
 .source-ip {
   font-weight: 600;
   color: var(--text-main);
-  min-width: 140px;
   font-size: 0.875rem;
+  overflow-wrap: anywhere;
+}
+
+.source-country {
+  font-size: 0.8125rem;
+  color: var(--text-muted);
+}
+
+.source-country.unknown {
+  color: var(--text-muted);
+  font-style: italic;
 }
 
 .source-stats {
@@ -902,12 +964,16 @@ onUnmounted(() => {
     padding: 0 16px;
   }
 
+  .sources-map-grid {
+    grid-template-columns: 1fr;
+  }
+
   .source-item {
     flex-direction: column;
     align-items: flex-start;
   }
 
-  .source-ip {
+  .source-id {
     min-width: auto;
     margin-bottom: 8px;
   }

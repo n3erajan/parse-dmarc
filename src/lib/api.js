@@ -68,6 +68,12 @@ export const getTopSources = (limit = 10) =>
   createApiClient().get("top-sources", { searchParams: { limit } }).json();
 
 /**
+ * Countries API: message totals grouped by the country each source IP
+ * is registered in (country_code is "" for the Unknown bucket).
+ */
+export const getCountries = () => createApiClient().get("countries").json();
+
+/**
  * Reports API
  * @param {Object} options - Query options
  * @param {number} options.limit - Maximum number of reports to return
