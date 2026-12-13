@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"sort"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/goccy/go-json"
@@ -39,11 +40,13 @@ type Server struct {
 	version         VersionInfo
 	shutdownTimeout time.Duration
 
-	// Dashboard credentials (HTTP Basic). Empty means the dashboard is
-	// open, as it was before auth existed; see authConfigError.
+	// Dashboard credentials. Empty means the dashboard is open, as it was
+	// before auth existed; see authConfigError.
 	authUsername     string
 	authPassword     string
 	authPasswordHash string
+	sessions         *sessionStore
+	loginLimiter     *loginLimiter
 
 	// geoResolver enriches source IPs with countries; nil disables it.
 	geoResolver geoip.Resolver
@@ -66,9 +69,9 @@ func WithShutdownTimeout(d time.Duration) Option {
 	}
 }
 
-// WithAuth enables HTTP Basic authentication for the dashboard and its API.
-// passwordHash is a bcrypt hash; when set it takes precedence over the
-// plaintext password. All empty disables authentication.
+// WithAuth enables dashboard authentication. passwordHash is a bcrypt hash;
+// when set it takes precedence over the plaintext password. All empty
+// disables authentication.
 func WithAuth(username, password, passwordHash string) Option {
 	return func(s *Server) {
 		s.authUsername = username
@@ -106,32 +109,74 @@ func (s *Server) authConfigError() error {
 	return nil
 }
 
-// authMiddleware requires HTTP Basic credentials when auth is configured.
-// The liveness/readiness probes stay open: they expose no report data, and
-// a probe cannot carry a password. CORS preflights never reach this
-// middleware, because the CORS layer wraps it and answers OPTIONS itself.
+// authMiddleware protects the report API and metrics. The SPA shell and its
+// assets stay public: the login page must load before anyone is signed in,
+// and it contains no report data. Requests carry either a session cookie
+// (the browser login) or HTTP Basic credentials (Prometheus scrapes and
+// scripts). An unauthenticated API request gets a plain 401 JSON body and
+// deliberately no WWW-Authenticate challenge, so browsers show the app's
+// own login page instead of a native credential dialog.
 func (s *Server) authMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !s.authEnabled() || r.URL.Path == "/healthz" || r.URL.Path == "/readyz" {
+		if !s.authEnabled() {
 			next.ServeHTTP(w, r)
 			return
 		}
 
-		username, password, hasCredentials := r.BasicAuth()
-		userOK := subtle.ConstantTimeCompare([]byte(username), []byte(s.authUsername)) == 1
-		var passwordOK bool
-		if s.authPasswordHash != "" {
-			passwordOK = bcrypt.CompareHashAndPassword([]byte(s.authPasswordHash), []byte(password)) == nil
-		} else {
-			passwordOK = subtle.ConstantTimeCompare([]byte(password), []byte(s.authPassword)) == 1
-		}
-		if !hasCredentials || !userOK || !passwordOK {
-			w.Header().Set("WWW-Authenticate", `Basic realm="parse-dmarc", charset="UTF-8"`)
-			http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		path := r.URL.Path
+		if path == "/healthz" || path == "/readyz" ||
+			path == "/api/login" || path == "/api/logout" || path == "/api/session" {
+			next.ServeHTTP(w, r)
 			return
 		}
-		next.ServeHTTP(w, r)
+
+		// Only the API and metrics carry data worth protecting.
+		if path != "/metrics" && !strings.HasPrefix(path, "/api/") {
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		if username, ok := s.sessions.get(sessionToken(r)); ok && username == s.authUsername {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if s.basicAuthOK(r) {
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":"unauthorized"}`))
 	})
+}
+
+// basicAuthOK checks the HTTP Basic credentials some clients still send.
+func (s *Server) basicAuthOK(r *http.Request) bool {
+	username, password, ok := r.BasicAuth()
+	if !ok {
+		return false
+	}
+	userOK := subtle.ConstantTimeCompare([]byte(username), []byte(s.authUsername)) == 1
+	var passwordOK bool
+	if s.authPasswordHash != "" {
+		passwordOK = bcrypt.CompareHashAndPassword([]byte(s.authPasswordHash), []byte(password)) == nil
+	} else {
+		passwordOK = subtle.ConstantTimeCompare([]byte(password), []byte(s.authPassword)) == 1
+	}
+	return userOK && passwordOK
+}
+
+// credentialsOK checks a submitted username and password pair.
+func (s *Server) credentialsOK(username, password string) bool {
+	userOK := subtle.ConstantTimeCompare([]byte(username), []byte(s.authUsername)) == 1
+	var passwordOK bool
+	if s.authPasswordHash != "" {
+		passwordOK = bcrypt.CompareHashAndPassword([]byte(s.authPasswordHash), []byte(password)) == nil
+	} else {
+		passwordOK = subtle.ConstantTimeCompare([]byte(password), []byte(s.authPassword)) == 1
+	}
+	return userOK && passwordOK
 }
 
 // NewServer creates a new API server
@@ -143,6 +188,8 @@ func NewServer(store *storage.Storage, host string, port int, m *metrics.Metrics
 		addr:            fmt.Sprintf("%s:%d", host, port),
 		version:         version,
 		shutdownTimeout: DefaultShutdownTimeout,
+		sessions:        newSessionStore(),
+		loginLimiter:    newLoginLimiter(),
 	}
 	for _, opt := range opts {
 		opt(s)
@@ -164,6 +211,11 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("/api/statistics", s.handleStatistics)
 	mux.HandleFunc("/api/top-sources", s.handleTopSources)
 	mux.HandleFunc("/api/countries", s.handleCountries)
+	mux.HandleFunc("/api/domains", s.handleDomains)
+	mux.HandleFunc("/api/domains/", s.handleDomainDetail)
+	mux.HandleFunc("/api/session", s.handleSession)
+	mux.HandleFunc("/api/login", s.handleLogin)
+	mux.HandleFunc("/api/logout", s.handleLogout)
 	mux.HandleFunc("/api/version", s.handleVersion)
 	mux.HandleFunc("/healthz", s.handleHealthz)
 	mux.HandleFunc("/readyz", s.handleReadyz)
@@ -366,14 +418,10 @@ func (s *Server) handleTopSources(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	limit := 10
-	if limitStr := r.URL.Query().Get("limit"); limitStr != "" {
-		if l, err := strconv.Atoi(limitStr); err == nil && l > 0 {
-			limit = l
-		}
-	}
+	limit := sourceLimit(r, 10, 500)
+	domain := domainFilter(r)
 
-	sources, err := s.storage.GetTopSourceIPs(limit)
+	sources, err := s.storage.GetTopSourceIPsForDomain(domain, limit)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -442,7 +490,7 @@ func (s *Server) handleCountries(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sources, err := s.storage.GetSourceIPStats()
+	sources, err := s.storage.GetSourceIPStatsForDomain(domainFilter(r))
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return

@@ -2,6 +2,7 @@
   "author": "Meysam Azad",
   "dependencies": {
     "@vue/devtools-api": "^8.1.5",
+    "d3-geo": "^3.1.2",
     "ky": "^2.1.0",
     "pinia": "^4.0.3",
     "topojson-client": "^3.1.0",

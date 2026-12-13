@@ -95,7 +95,7 @@ func run(ctx context.Context, version, commit, date string) error {
 		api.WithAuth(cfg.Server.AuthUsername, cfg.Server.AuthPassword, cfg.Server.AuthPasswordHash),
 	}
 	if cfg.Server.AuthEnabled() {
-		log.Info().Str("user", cfg.Server.AuthUsername).Msg("dashboard authentication enabled")
+		log.Info().Str("user", cfg.Server.AuthUsername).Msg("dashboard login enabled")
 	}
 	if resolver != nil {
 		serverOpts = append(serverOpts, api.WithGeoResolver(resolver))

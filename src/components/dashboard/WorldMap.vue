@@ -1,17 +1,19 @@
 <script setup>
 import { computed, ref } from "vue";
 import { feature } from "topojson-client";
+import { geoNaturalEarth1, geoPath } from "d3-geo";
 import topology from "world-atlas/countries-50m.json";
 import allCountries from "world-countries";
 import { flagEmoji } from "@/lib/country.js";
 
 // World map of where mail originates, by source-IP country. Countries that
 // sent mail are highlighted (red where any of it failed DMARC, green where
-// everything passed); hovering one shows its failed/total counts. Shapes
-// are the Natural Earth countries from world-atlas at 50m resolution
-// (the 110m set drops small states such as Singapore entirely), projected
-// with a plain equirectangular mapping (x from longitude, y from
-// latitude), which needs no map library at this fidelity.
+// everything passed); hovering one shows its failed/total counts.
+//
+// Shapes are Natural Earth countries (world-atlas, 50m so small states such
+// as Singapore exist) drawn through d3-geo's Natural Earth projection. That
+// projection keeps the continents proportional; a plain longitude/latitude
+// grid would stretch the poles and squash everything near the equator.
 
 const props = defineProps({
   countries: {
@@ -21,34 +23,26 @@ const props = defineProps({
 });
 
 const WIDTH = 1000;
-const HEIGHT = 500;
+const HEIGHT = 520;
 
-const project = ([lon, lat]) => [
-  (((lon + 180) / 360) * WIDTH).toFixed(1),
-  (((90 - lat) / 180) * HEIGHT).toFixed(1),
-];
+const countryFeatures = feature(topology, topology.objects.countries).features;
 
-function ringPath(ring) {
-  return ring
-    .map((coord, index) => {
-      const [x, y] = project(coord);
-      return `${index === 0 ? "M" : "L"}${x},${y}`;
-    })
-    .join(" ");
-}
+// Antarctica (id 010) would eat the bottom eighth of the map and never
+// sends mail; fitting to the other countries uses the space for the world
+// people actually send from.
+const fitTarget = {
+  type: "FeatureCollection",
+  features: countryFeatures.filter((country) => String(country.id) !== "010"),
+};
 
-function geometryPath(geometry) {
-  if (!geometry) return "";
-  const polygons =
-    geometry.type === "Polygon"
-      ? [geometry.coordinates]
-      : geometry.type === "MultiPolygon"
-        ? geometry.coordinates
-        : [];
-  return polygons
-    .map((polygon) => polygon.map((ring) => `${ringPath(ring)}Z`).join(" "))
-    .join(" ");
-}
+const projection = geoNaturalEarth1().fitExtent(
+  [
+    [8, 8],
+    [WIDTH - 8, HEIGHT - 8],
+  ],
+  fitTarget,
+);
+const path = geoPath(projection);
 
 // The atlas keys shapes by numeric ISO id; the API reports alpha-2 codes.
 // world-countries carries both, so it is the bridge between the two.
@@ -59,15 +53,15 @@ const alpha2ByNumericId = new Map(
   ]),
 );
 
-const shapes = feature(topology, topology.objects.countries).features.map(
-  (country) => ({
+const shapes = countryFeatures
+  .map((country) => ({
     alpha2: alpha2ByNumericId.get(String(country.id).padStart(3, "0")) || "",
     name: country.properties?.name || "",
-    d: geometryPath(country.geometry),
-  }),
-);
+    d: path(country) || "",
+  }))
+  .filter((shape) => shape.d);
 
-const byCode = computed(() => {
+const byCodeAll = computed(() => {
   const map = new Map();
   for (const stat of props.countries || []) {
     if (stat.country_code) {
@@ -77,6 +71,26 @@ const byCode = computed(() => {
   return map;
 });
 
+// Country filter: show every country with mail, only those with failed
+// mail, or only those whose mail all passed.
+const filter = ref("all");
+const filters = [
+  { id: "all", label: "All" },
+  { id: "failed", label: "Has failures" },
+  { id: "passing", label: "Passing" },
+];
+
+const byCode = computed(() => {
+  const map = new Map();
+  for (const [code, stat] of byCodeAll.value) {
+    if (filter.value === "failed" && !(stat.fail > 0)) continue;
+    if (filter.value === "passing" && stat.fail > 0) continue;
+    map.set(code, stat);
+  }
+  return map;
+});
+
+const hasAnyCountryData = computed(() => byCodeAll.value.size > 0);
 const hasCountryData = computed(() => byCode.value.size > 0);
 
 const maxFail = computed(() =>
@@ -90,6 +104,21 @@ const maxCount = computed(() =>
 const totalFail = computed(() =>
   [...byCode.value.values()].reduce((sum, stat) => sum + (stat.fail || 0), 0),
 );
+
+const totalMessages = computed(() =>
+  [...byCode.value.values()].reduce((sum, stat) => sum + (stat.count || 0), 0),
+);
+
+const summaryText = computed(() => {
+  const count = byCode.value.size;
+  if (filter.value === "failed") {
+    return `${count} ${count === 1 ? "country" : "countries"} with failed mail · ${formatNumber(totalFail.value)} failed`;
+  }
+  if (filter.value === "passing") {
+    return `${count} ${count === 1 ? "country" : "countries"} passing · ${formatNumber(totalMessages.value)} messages`;
+  }
+  return `${count} ${count === 1 ? "country" : "countries"} sending mail · ${formatNumber(totalFail.value)} failed`;
+});
 
 const formatNumber = (num) => new Intl.NumberFormat().format(num || 0);
 
@@ -142,28 +171,44 @@ function hideTooltip() {
 
 <template>
   <div class="card map-card">
-    <h2 class="section-title">
-      <svg
-        width="18"
-        height="18"
-        viewBox="0 0 24 24"
-        fill="none"
-        stroke="currentColor"
-        stroke-width="2"
-        stroke-linecap="round"
-        stroke-linejoin="round"
-      >
-        <circle cx="12" cy="12" r="10" />
-        <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20" />
-        <path d="M2 12h20" />
-      </svg>
-      Mail by Country
-    </h2>
+    <div class="map-head">
+      <h2 class="section-title">
+        <svg
+          width="18"
+          height="18"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="2"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        >
+          <circle cx="12" cy="12" r="10" />
+          <path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20" />
+          <path d="M2 12h20" />
+        </svg>
+        Mail by Country
+      </h2>
+
+      <div class="map-filters" role="group" aria-label="Filter countries">
+        <button
+          v-for="option in filters"
+          :key="option.id"
+          type="button"
+          :class="{ active: filter === option.id }"
+          :aria-pressed="filter === option.id"
+          @click="filter = option.id"
+        >
+          {{ option.label }}
+        </button>
+      </div>
+    </div>
 
     <div ref="mapContainer" class="map-container" @mouseleave="hideTooltip">
       <svg
         class="world-map"
-        viewBox="0 0 1000 500"
+        :viewBox="`0 0 ${WIDTH} ${HEIGHT}`"
+        preserveAspectRatio="xMidYMid meet"
         role="img"
         aria-label="World map of mail volume by source country"
       >
@@ -212,10 +257,10 @@ function hideTooltip() {
     </div>
 
     <p v-if="hasCountryData" class="map-summary">
-      {{ byCode.size }} {{ byCode.size === 1 ? "country" : "countries" }}
-      sending mail ·
-      <span class="summary-fail"> {{ formatNumber(totalFail) }} failed </span>
-      Hover a highlighted country for its counts.
+      {{ summaryText }} Hover a highlighted country for its counts.
+    </p>
+    <p v-else-if="hasAnyCountryData" class="map-summary">
+      No countries match this filter.
     </p>
     <p v-else class="map-summary">
       No country data yet. Configure a GeoIP country database on the server
@@ -243,32 +288,83 @@ function hideTooltip() {
   min-width: 0;
 }
 
-.map-card .section-title {
-  font-size: 1rem;
-  font-weight: 600;
-  color: var(--text-main);
-  margin: 0 0 16px 0;
+.map-head {
   display: flex;
   align-items: center;
-  gap: 8px;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
   padding-bottom: 12px;
   border-bottom: 1px solid var(--border-subtle);
 }
 
+.map-head .section-title {
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--text-main);
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.map-filters {
+  display: inline-flex;
+  padding: 2px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--bg-app);
+}
+
+.map-filters button {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--font-sans);
+  font-size: 0.75rem;
+  font-weight: 500;
+  padding: 4px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background 0.15s,
+    color 0.15s;
+}
+
+.map-filters button:hover {
+  color: var(--text-main);
+}
+
+.map-filters button.active {
+  background: var(--c-primary);
+  color: #fff;
+}
+
 .map-container {
   position: relative;
+  border-radius: 10px;
+  overflow: hidden;
+  background: radial-gradient(
+    120% 90% at 50% 0%,
+    var(--bg-app) 0%,
+    var(--bg-card) 70%
+  );
 }
 
 .world-map {
   display: block;
   width: 100%;
   height: auto;
+  min-height: 260px;
 }
 
 .country-shape {
   fill: var(--border-subtle);
   stroke: var(--bg-card);
-  stroke-width: 0.5;
+  stroke-width: 0.4;
+  vector-effect: non-scaling-stroke;
 }
 
 .map-tooltip {

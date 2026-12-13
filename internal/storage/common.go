@@ -307,29 +307,43 @@ func (s *Storage) GetStatistics() (*Statistics, error) {
 }
 
 func (s *Storage) GetTopSourceIPs(limit int) ([]TopSourceIP, error) {
-	return s.topSourceIPs(limit)
+	return s.topSourceIPs(limit, "")
+}
+
+// GetTopSourceIPsForDomain returns the busiest source IPs of one domain.
+func (s *Storage) GetTopSourceIPsForDomain(domain string, limit int) ([]TopSourceIP, error) {
+	return s.topSourceIPs(limit, domain)
 }
 
 // GetSourceIPStats returns per-IP totals for every source IP, for callers
 // that aggregate further (the API groups these by country for the map).
 func (s *Storage) GetSourceIPStats() ([]TopSourceIP, error) {
-	return s.topSourceIPs(-1)
+	return s.topSourceIPs(-1, "")
+}
+
+// GetSourceIPStatsForDomain is GetSourceIPStats scoped to one domain.
+func (s *Storage) GetSourceIPStatsForDomain(domain string) ([]TopSourceIP, error) {
+	return s.topSourceIPs(-1, domain)
 }
 
 // topSourceIPs runs the shared per-IP aggregation. A negative limit means
 // "no LIMIT clause"; the value is bound as a query parameter when present,
-// never formatted into the SQL.
-func (s *Storage) topSourceIPs(limit int) ([]TopSourceIP, error) {
+// never formatted into the SQL. An empty domain aggregates every domain.
+func (s *Storage) topSourceIPs(limit int, domain string) ([]TopSourceIP, error) {
 	query := `
 		SELECT
-			source_ip,
-			SUM(count) as total_count,
-			SUM(CASE WHEN (dkim_result = 'pass' OR spf_result = 'pass') THEN count ELSE 0 END) as pass_count,
-			SUM(CASE WHEN (dkim_result != 'pass' AND spf_result != 'pass') THEN count ELSE 0 END) as fail_count
-		FROM records
-		GROUP BY source_ip
-		ORDER BY total_count DESC`
+			rec.source_ip,
+			SUM(rec.count) as total_count,
+			SUM(CASE WHEN (rec.dkim_result = 'pass' OR rec.spf_result = 'pass') THEN rec.count ELSE 0 END) as pass_count,
+			SUM(CASE WHEN (rec.dkim_result != 'pass' AND rec.spf_result != 'pass') THEN rec.count ELSE 0 END) as fail_count
+		FROM records rec
+		JOIN reports r ON r.id = rec.report_id`
 	args := []any{}
+	if domain != "" {
+		query += "\n\t\tWHERE r.domain = ?"
+		args = append(args, domain)
+	}
+	query += "\n\t\tGROUP BY rec.source_ip\n\t\tORDER BY total_count DESC"
 	if limit >= 0 {
 		query += "\n\t\tLIMIT ?"
 		args = append(args, limit)

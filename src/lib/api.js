@@ -13,6 +13,7 @@ var requestTimings = new WeakMap();
  * - Retry logic for transient failures
  * - Configurable timeout
  * - Dynamic API endpoint from settings store
+ * - Session cookie (same-origin) so the dashboard login works
  */
 function createApiClient() {
   const settingsStore = useSettingsStore();
@@ -22,7 +23,10 @@ function createApiClient() {
     timeout: 30000,
     retry: {
       limit: 3,
+      // A 401 is final: retrying only annoys a signed-out user.
+      statusCodes: [408, 413, 429, 500, 502, 503, 504],
     },
+    credentials: "same-origin",
     hooks: {
       beforeRequest: [
         function logBeforeRequest({ request }) {
@@ -45,6 +49,11 @@ function createApiClient() {
           log.error(
             `API Error: ${response?.status} ${response?.statusText} - ${error.message}`,
           );
+          if (response?.status === 401) {
+            // The session expired (or was revoked): let the app show the
+            // login page instead of a half-empty dashboard.
+            window.dispatchEvent(new CustomEvent("pdmarc:unauthorized"));
+          }
           if (response?.body) {
             error.message = `API Error: ${response.status} ${response.statusText}`;
           }
@@ -63,15 +72,39 @@ export const getStatistics = () => createApiClient().get("statistics").json();
 /**
  * Top sources API
  * @param {number} limit - Maximum number of sources to return
+ * @param {string} [domain] - Optional domain scope
  */
-export const getTopSources = (limit = 10) =>
-  createApiClient().get("top-sources", { searchParams: { limit } }).json();
+export const getTopSources = (limit = 10, domain = "") =>
+  createApiClient()
+    .get("top-sources", {
+      searchParams: domain ? { limit, domain } : { limit },
+    })
+    .json();
 
 /**
  * Countries API: message totals grouped by the country each source IP
  * is registered in (country_code is "" for the Unknown bucket).
+ * @param {string} [domain] - Optional domain scope
  */
-export const getCountries = () => createApiClient().get("countries").json();
+export const getCountries = (domain = "") =>
+  createApiClient()
+    .get("countries", { searchParams: domain ? { domain } : {} })
+    .json();
+
+/**
+ * Domains API: one aggregate per reporting domain.
+ */
+export const getDomains = () => createApiClient().get("domains").json();
+
+/**
+ * Domain overview: sources, countries, daily trend and recent reports for
+ * one domain.
+ * @param {string} domain
+ */
+export const getDomainOverview = (domain) =>
+  createApiClient()
+    .get(`domains/${encodeURIComponent(domain)}`)
+    .json();
 
 /**
  * Reports API
@@ -93,5 +126,24 @@ export const getReportById = (id) =>
  * Build the server runs: version, commit and build date
  */
 export const getVersion = () => createApiClient().get("version").json();
+
+/**
+ * Session API: whether the dashboard requires a login and who is signed in.
+ * Always answers 200; a signed-out client is a valid state, not an error.
+ */
+export const getSession = () => createApiClient().get("session").json();
+
+/**
+ * Sign in with the dashboard credentials.
+ * @param {string} username
+ * @param {string} password
+ */
+export const login = (username, password) =>
+  createApiClient().post("login", { json: { username, password } }).json();
+
+/**
+ * Sign out and clear the session cookie.
+ */
+export const logout = () => createApiClient().post("logout").json();
 
 export default createApiClient;
