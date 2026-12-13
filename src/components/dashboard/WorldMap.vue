@@ -1,14 +1,15 @@
 <script setup>
 import { computed, ref } from "vue";
 import { feature } from "topojson-client";
-import topology from "world-atlas/countries-110m.json";
+import topology from "world-atlas/countries-50m.json";
 import allCountries from "world-countries";
 import { flagEmoji } from "@/lib/country.js";
 
 // World map of where mail originates, by source-IP country. Countries that
 // sent mail are highlighted (red where any of it failed DMARC, green where
 // everything passed); hovering one shows its failed/total counts. Shapes
-// are the simplified Natural Earth countries from world-atlas, projected
+// are the Natural Earth countries from world-atlas at 50m resolution
+// (the 110m set drops small states such as Singapore entirely), projected
 // with a plain equirectangular mapping (x from longitude, y from
 // latitude), which needs no map library at this fidelity.
 
