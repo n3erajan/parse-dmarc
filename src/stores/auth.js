@@ -16,6 +16,9 @@ import {
 export const useAuthStore = defineStore("auth", () => {
   const user = ref(null);
   const authRequired = ref(false);
+  const ssoEnabled = ref(false);
+  const ssoLabel = ref("");
+  const localLoginEnabled = ref(true);
   const ready = ref(false);
   const signingIn = ref(false);
 
@@ -23,12 +26,18 @@ export const useAuthStore = defineStore("auth", () => {
     () => !authRequired.value || user.value !== null,
   );
 
+  function applyState(state) {
+    authRequired.value = Boolean(state.auth_required);
+    ssoEnabled.value = Boolean(state.sso_enabled);
+    ssoLabel.value = state.sso_label || "";
+    localLoginEnabled.value = state.local_login_enabled !== false;
+    user.value = state.authenticated ? state.username || "" : null;
+  }
+
   /** Ask the server for the current session state. */
   async function init() {
     try {
-      const state = await getSession();
-      authRequired.value = Boolean(state.auth_required);
-      user.value = state.authenticated ? state.username || "" : null;
+      applyState(await getSession());
     } catch (error) {
       // A network failure should not lock the user out of the shell; the
       // API calls will surface the real problem.
@@ -40,12 +49,12 @@ export const useAuthStore = defineStore("auth", () => {
     }
   }
 
-  /** Sign in; throws with a readable message on failure. */
+  /** Sign in with the local account; throws with a readable message on failure. */
   async function signIn(username, password) {
     signingIn.value = true;
     try {
       const state = await apiLogin(username, password);
-      authRequired.value = Boolean(state.auth_required);
+      applyState({ ...state, authenticated: true });
       user.value = state.username || username;
       return true;
     } finally {
@@ -73,6 +82,9 @@ export const useAuthStore = defineStore("auth", () => {
   return {
     user,
     authRequired,
+    ssoEnabled,
+    ssoLabel,
+    localLoginEnabled,
     ready,
     signingIn,
     authenticated,

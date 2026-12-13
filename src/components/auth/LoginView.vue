@@ -1,6 +1,7 @@
 <script setup>
-import { ref } from "vue";
+import { onMounted, ref } from "vue";
 import { useAuthStore } from "@/stores";
+import { oidcLoginUrl } from "@/lib/api.js";
 
 const auth = useAuthStore();
 
@@ -9,6 +10,45 @@ const password = ref("");
 const showPassword = ref(false);
 const error = ref("");
 const usernameInput = ref(null);
+
+// Keycloak/OpenID Connect sign-in is a full-page redirect to the server,
+// which then bounces to the provider.
+const ssoHref = oidcLoginUrl();
+const ssoError = ref("");
+
+// The server sends the browser back with a short sso_error code; turn it
+// into a sentence and clean the URL.
+const SSO_ERRORS = {
+  provider_unreachable:
+    "The identity provider could not be reached. Check that Keycloak is running, then try again.",
+  provider_error: "The identity provider reported an error. Try again.",
+  invalid_state:
+    "The sign-in request expired. Start again from the sign-in button.",
+  exchange_failed:
+    "The identity provider did not complete the sign-in. Try again.",
+  missing_id_token:
+    "The identity provider returned no identity token. Check the client configuration.",
+  invalid_token:
+    "The identity token could not be verified. Check the client and realm configuration.",
+  not_allowed: "Your account is not in a group allowed to use this dashboard.",
+  missing_claim:
+    "Your account has no username claim this dashboard can use. Check the client's claim mapping.",
+  internal_error: "Sign-in failed on the server. Check the server log.",
+};
+
+onMounted(() => {
+  const params = new URLSearchParams(window.location.search);
+  const code = params.get("sso_error");
+  if (!code) return;
+  ssoError.value = SSO_ERRORS[code] || "Single sign-on failed. Try again.";
+  params.delete("sso_error");
+  const query = params.toString();
+  window.history.replaceState(
+    {},
+    "",
+    window.location.pathname + (query ? `?${query}` : ""),
+  );
+});
 
 async function submit() {
   error.value = "";
@@ -23,6 +63,8 @@ async function submit() {
     if (status === 401) {
       error.value = "Invalid username or password.";
       password.value = "";
+    } else if (status === 403) {
+      error.value = "Local sign-in is disabled. Use single sign-on.";
     } else if (status === 429) {
       error.value = "Too many attempts. Wait a few minutes and try again.";
     } else {
@@ -64,7 +106,48 @@ function focusPassword(event) {
 
       <p class="login-subtitle">Sign in to view your DMARC reports.</p>
 
-      <form class="login-form" novalidate @submit.prevent="submit">
+      <p v-if="ssoError || error" class="login-error" role="alert">
+        {{ ssoError || error }}
+      </p>
+
+      <!-- Single sign-on (Keycloak) -->
+      <div v-if="auth.ssoEnabled" class="sso-section">
+        <a class="login-submit sso-submit" :href="ssoHref">
+          <svg
+            width="18"
+            height="18"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <rect x="3" y="11" width="18" height="11" rx="2" ry="2" />
+            <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+          </svg>
+          {{ auth.ssoLabel || "Sign in with SSO" }}
+        </a>
+        <p class="sso-hint">
+          You will be redirected to your organization's sign-in page.
+        </p>
+      </div>
+
+      <div
+        v-if="auth.ssoEnabled && auth.localLoginEnabled"
+        class="login-divider"
+        role="separator"
+      >
+        <span>or sign in with a local account</span>
+      </div>
+
+      <form
+        v-if="auth.localLoginEnabled"
+        class="login-form"
+        novalidate
+        @submit.prevent="submit"
+      >
         <div class="field">
           <label for="login-username">Username</label>
           <input
@@ -77,7 +160,7 @@ function focusPassword(event) {
             autocapitalize="none"
             spellcheck="false"
             :aria-invalid="Boolean(error)"
-            autofocus
+            :autofocus="!auth.ssoEnabled"
             @keydown="focusPassword"
           />
         </div>
@@ -137,17 +220,26 @@ function focusPassword(event) {
           </div>
         </div>
 
-        <p v-if="error" class="login-error" role="alert">{{ error }}</p>
-
-        <button class="login-submit" type="submit" :disabled="auth.signingIn">
+        <button
+          class="login-submit"
+          :class="{ secondary: auth.ssoEnabled }"
+          type="submit"
+          :disabled="auth.signingIn"
+        >
           <span v-if="auth.signingIn" class="spinner" aria-hidden="true"></span>
           {{ auth.signingIn ? "Signing in…" : "Sign in" }}
         </button>
       </form>
 
       <p class="login-footer">
-        Your reports stay on this server. Credentials are checked here, never
-        sent anywhere else.
+        <template v-if="auth.ssoEnabled">
+          Accounts are managed by your identity provider. Reports stay on this
+          server.
+        </template>
+        <template v-else>
+          Your reports stay on this server. Credentials are checked here, never
+          sent anywhere else.
+        </template>
       </p>
     </main>
   </div>
@@ -294,13 +386,59 @@ function focusPassword(event) {
 }
 
 .login-error {
-  margin: 0;
+  margin: 0 0 16px;
   padding: 10px 12px;
   border-radius: 8px;
   background: var(--c-danger-soft);
   color: var(--c-danger);
   font-size: 0.8125rem;
   font-weight: 500;
+}
+
+.sso-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sso-submit {
+  text-decoration: none;
+}
+
+.sso-hint {
+  margin: 0;
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.login-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 20px 0 16px;
+  color: var(--text-muted);
+  font-size: 0.75rem;
+  white-space: nowrap;
+}
+
+.login-divider::before,
+.login-divider::after {
+  content: "";
+  height: 1px;
+  background: var(--border-subtle);
+  flex: 1;
+}
+
+.login-submit.secondary {
+  background: transparent;
+  color: var(--text-main);
+  border: 1px solid var(--border-subtle);
+}
+
+.login-submit.secondary:hover:not(:disabled) {
+  background: var(--bg-app);
+  filter: none;
 }
 
 .login-submit {

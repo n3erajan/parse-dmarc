@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/caarlos0/env/v11"
 	"github.com/goccy/go-json"
@@ -29,6 +30,7 @@ type Config struct {
 	Database    DatabaseConfig `json:"database"`
 	Server      ServerConfig   `json:"server"`
 	GeoIP       GeoIPConfig    `json:"geoip"`
+	OIDC        OIDCConfig     `json:"oidc"`
 }
 
 // IMAPConfig holds IMAP server configuration
@@ -115,6 +117,86 @@ type GeoIPConfig struct {
 	CountryDBPath string `json:"country_db_path" env:"GEOIP_COUNTRY_DB_PATH"`
 }
 
+// OIDCConfig configures single sign-on through an OpenID Connect provider.
+// Keycloak is the intended provider, but anything that publishes a standard
+// discovery document works. It is off by default; with Enabled=true the
+// login page offers the provider button instead of (or alongside) the local
+// username/password form.
+type OIDCConfig struct {
+	Enabled bool `json:"enabled" env:"OIDC_ENABLED" envDefault:"false"`
+
+	// Issuer is the realm URL, for example
+	// https://keycloak.example.com/realms/dmarc. It must match the "iss"
+	// claim exactly; discovery is fetched from
+	// <issuer>/.well-known/openid-configuration on the first sign-in.
+	Issuer string `json:"issuer" env:"OIDC_ISSUER"`
+
+	// ClientID/ClientSecret are the Keycloak client credentials. The client
+	// should use the authorization-code flow; PKCE is always sent, so a
+	// public client (no secret) works too.
+	ClientID     string `json:"client_id" env:"OIDC_CLIENT_ID"`
+	ClientSecret string `json:"client_secret" env:"OIDC_CLIENT_SECRET"`
+
+	// RedirectURL is the callback registered in Keycloak, for example
+	// https://dmarc.example.com/api/auth/oidc/callback. Empty derives it
+	// from the incoming request, which is convenient behind a proxy that
+	// forwards the original host and scheme.
+	RedirectURL string `json:"redirect_url,omitempty" env:"OIDC_REDIRECT_URL"`
+
+	// Scopes requested at the provider. "openid" is always added.
+	Scopes string `json:"scopes" env:"OIDC_SCOPES" envDefault:"openid profile email"`
+
+	// UsernameClaim names the claim shown as the signed-in user, defaulting
+	// to Keycloak's preferred_username.
+	UsernameClaim string `json:"username_claim" env:"OIDC_USERNAME_CLAIM" envDefault:"preferred_username"`
+
+	// GroupsClaim and AllowedGroups gate access by group membership. An
+	// empty AllowedGroups lets every account the provider authenticates in;
+	// otherwise at least one listed group (for example /dmarc-admins) must
+	// appear in the claim.
+	GroupsClaim   string   `json:"groups_claim" env:"OIDC_GROUPS_CLAIM" envDefault:"groups"`
+	AllowedGroups []string `json:"allowed_groups" env:"OIDC_ALLOWED_GROUPS" envSeparator:","`
+
+	// ButtonLabel is the text of the provider button on the login page.
+	ButtonLabel string `json:"button_label" env:"OIDC_BUTTON_LABEL" envDefault:"Sign in with Keycloak"`
+
+	// TLSCAFile and TLSSkipVerify handle a provider whose certificate comes
+	// from an internal CA. Prefer TLSCAFile; skipping verification leaves
+	// the login exchange open to interception.
+	TLSCAFile     string `json:"tls_ca_file,omitempty" env:"OIDC_TLS_CA_FILE"`
+	TLSSkipVerify bool   `json:"tls_skip_verify,omitempty" env:"OIDC_TLS_SKIP_VERIFY"`
+}
+
+// Normalized returns the OIDC settings with defaults applied and "openid"
+// guaranteed in the scope list.
+func (o OIDCConfig) Normalized() OIDCConfig {
+	if strings.TrimSpace(o.Scopes) == "" {
+		o.Scopes = "openid profile email"
+	}
+	scopes := strings.Fields(o.Scopes)
+	hasOpenID := false
+	for _, scope := range scopes {
+		if scope == "openid" {
+			hasOpenID = true
+			break
+		}
+	}
+	if !hasOpenID {
+		scopes = append([]string{"openid"}, scopes...)
+	}
+	o.Scopes = strings.Join(scopes, " ")
+	if strings.TrimSpace(o.UsernameClaim) == "" {
+		o.UsernameClaim = "preferred_username"
+	}
+	if strings.TrimSpace(o.GroupsClaim) == "" {
+		o.GroupsClaim = "groups"
+	}
+	if strings.TrimSpace(o.ButtonLabel) == "" {
+		o.ButtonLabel = "Sign in with Keycloak"
+	}
+	return o
+}
+
 func defaultDBPath() (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil || home == "" {
@@ -190,6 +272,7 @@ func Load(path string) (*Config, error) {
 	if cfg.Server.Host == "" {
 		cfg.Server.Host = DefaultServerHost
 	}
+	cfg.OIDC = cfg.OIDC.Normalized()
 
 	return &cfg, nil
 }
@@ -245,6 +328,19 @@ func GenerateSample(path string) error {
 		// install locations be probed (see internal/geoip).
 		GeoIP: GeoIPConfig{
 			CountryDBPath: "",
+		},
+		// SSO is off until an operator enables it and fills in the realm,
+		// client id and (for a confidential client) secret.
+		OIDC: OIDCConfig{
+			Enabled:       false,
+			Issuer:        "https://keycloak.example.com/realms/your-realm",
+			ClientID:      "parse-dmarc",
+			ClientSecret:  "",
+			Scopes:        "openid profile email",
+			UsernameClaim: "preferred_username",
+			GroupsClaim:   "groups",
+			AllowedGroups: []string{},
+			ButtonLabel:   "Sign in with Keycloak",
 		},
 	}
 

@@ -93,9 +93,13 @@ func run(ctx context.Context, version, commit, date string) error {
 	serverOpts := []api.Option{
 		api.WithShutdownTimeout(time.Duration(cfg.Server.ShutdownTimeoutSeconds) * time.Second),
 		api.WithAuth(cfg.Server.AuthUsername, cfg.Server.AuthPassword, cfg.Server.AuthPasswordHash),
+		api.WithOIDC(cfg.OIDC),
 	}
 	if cfg.Server.AuthEnabled() {
 		log.Info().Str("user", cfg.Server.AuthUsername).Msg("dashboard login enabled")
+	}
+	if cfg.OIDC.Enabled {
+		log.Info().Str("issuer", cfg.OIDC.Issuer).Str("client_id", cfg.OIDC.ClientID).Msg("dashboard SSO enabled")
 	}
 	if resolver != nil {
 		serverOpts = append(serverOpts, api.WithGeoResolver(resolver))

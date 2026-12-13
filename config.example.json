@@ -19,6 +19,17 @@
   "geoip": {
     "country_db_path": ""
   },
+  "oidc": {
+    "enabled": false,
+    "issuer": "https://keycloak.example.com/realms/your-realm",
+    "client_id": "parse-dmarc",
+    "client_secret": "",
+    "scopes": "openid profile email",
+    "username_claim": "preferred_username",
+    "groups_claim": "groups",
+    "allowed_groups": [],
+    "button_label": "Sign in with Keycloak"
+  },
   "server": {
     "port": 8080
   }

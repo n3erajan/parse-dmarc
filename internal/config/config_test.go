@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/caarlos0/env/v11"
@@ -175,5 +176,65 @@ func TestGeoIPPathFromEnv(t *testing.T) {
 	}
 	if cfg.GeoIP.CountryDBPath != "/srv/geo/GeoLite2-Country.mmdb" {
 		t.Fatalf("want GEOIP_COUNTRY_DB_PATH in the config, got %q", cfg.GeoIP.CountryDBPath)
+	}
+}
+
+func TestOIDCFromEnv(t *testing.T) {
+	t.Setenv("DATABASE_PATH", filepath.Join(t.TempDir(), "db.sqlite"))
+	t.Setenv("OIDC_ENABLED", "true")
+	t.Setenv("OIDC_ISSUER", "https://keycloak.example.com/realms/dmarc")
+	t.Setenv("OIDC_CLIENT_ID", "parse-dmarc")
+	t.Setenv("OIDC_CLIENT_SECRET", "secret")
+	t.Setenv("OIDC_ALLOWED_GROUPS", "/dmarc-admins,/dmarc-viewers")
+	t.Setenv("OIDC_SCOPES", "profile groups")
+
+	cfg, err := Load(filepath.Join(t.TempDir(), "absent.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.OIDC.Enabled || cfg.OIDC.Issuer != "https://keycloak.example.com/realms/dmarc" {
+		t.Fatalf("OIDC settings did not load from env: %+v", cfg.OIDC)
+	}
+	if len(cfg.OIDC.AllowedGroups) != 2 || cfg.OIDC.AllowedGroups[0] != "/dmarc-admins" {
+		t.Fatalf("allowed groups = %v, want two parsed entries", cfg.OIDC.AllowedGroups)
+	}
+	if !strings.HasPrefix(cfg.OIDC.Scopes, "openid ") {
+		t.Fatalf("scopes = %q, want openid added ahead of the configured scopes", cfg.OIDC.Scopes)
+	}
+	if cfg.OIDC.UsernameClaim != "preferred_username" || cfg.OIDC.GroupsClaim != "groups" {
+		t.Fatalf("claim defaults = %q/%q, want preferred_username/groups", cfg.OIDC.UsernameClaim, cfg.OIDC.GroupsClaim)
+	}
+}
+
+func TestOIDCNormalizedDefaults(t *testing.T) {
+	oidc := OIDCConfig{}.Normalized()
+	if oidc.Scopes != "openid profile email" {
+		t.Fatalf("empty scopes normalized to %q", oidc.Scopes)
+	}
+	if oidc.ButtonLabel != "Sign in with Keycloak" || oidc.UsernameClaim != "preferred_username" {
+		t.Fatalf("defaults = %+v, want the Keycloak defaults", oidc)
+	}
+}
+
+func TestGenerateSampleIncludesDisabledOIDC(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := GenerateSample(path); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sample struct {
+		OIDC map[string]any `json:"oidc"`
+	}
+	if err := json.Unmarshal(data, &sample); err != nil {
+		t.Fatal(err)
+	}
+	if enabled, ok := sample.OIDC["enabled"]; !ok || enabled != false {
+		t.Fatalf("sample oidc.enabled = %v, want false:\n%s", sample.OIDC["enabled"], data)
+	}
+	if sample.OIDC["issuer"] == "" {
+		t.Fatalf("sample should show an issuer placeholder:\n%s", data)
 	}
 }
