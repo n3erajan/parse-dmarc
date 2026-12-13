@@ -40,7 +40,7 @@ When your DMARC record carries a `rua=` address, mail receivers such as Google, 
 - Parses gzip, zip and raw XML, with a 16 MB decompression cap per report.
 - Stores everything in one SQLite file. No database server, no JVM.
 - Shows pass rate, message volume and top sending sources, and opens any report down to its raw records.
-- With a country database configured, shows each source IP's country and a world map of where mail — and failures — come from. Optional HTTP Basic auth can protect the dashboard.
+- With a country database configured, shows each source IP's country and a world map of where mail — and failures — come from. Optional login page with local credentials, or single sign-on through Keycloak/OIDC.
 - Generates your `_dmarc` TXT record from a form.
 - Exposes 28 Prometheus metrics and ships a Grafana dashboard.
 - Serves an MCP server, so an AI assistant can query your reports.
@@ -127,29 +127,38 @@ One click on a platform, or a template for the self-hosted PaaS you already run.
 
 Every setting in this table is an environment variable or a key in `config.json`. Environment is read first and the file overrides it. The command-line flags further down take an environment variable but no `config.json` key.
 
-| Setting                         | Environment variable             | Default                                                      |
-| ------------------------------- | -------------------------------- | ------------------------------------------------------------ |
-| IMAP host and port              | `IMAP_HOST`, `IMAP_PORT`         | required, `993`                                              |
-| IMAP username and password      | `IMAP_USERNAME`, `IMAP_PASSWORD` | required                                                     |
-| Mailbox to read                 | `IMAP_MAILBOX`                   | `INBOX`                                                      |
-| Implicit TLS                    | `IMAP_USE_TLS`                   | `true`                                                       |
-| STARTTLS on a plaintext port    | `IMAP_STARTTLS`                  | `false`                                                      |
-| Internal CA bundle, PEM         | `IMAP_TLS_CA_FILE`               | unset                                                        |
-| Skip certificate verification   | `IMAP_TLS_SKIP_VERIFY`           | `false`                                                      |
-| Mark fetched mail as seen       | `IMAP_MARK_AS_SEEN`              | `true`                                                       |
-| Move processed mail to          | `IMAP_PROCESSED_MAILBOX`         | unset                                                        |
-| Maildir intake instead of IMAP  | `MAILDIR_PATH`                   | unset                                                        |
-| Maildir deadletter mailbox      | `IMAP_DEADLETTER_BOX`            | `DEADLETTER`                                                 |
-| Database file                   | `DATABASE_PATH`                  | `~/.parse-dmarc/db.sqlite`, `/data/parse-dmarc.db` in Docker |
-| HTTP listen                     | `SERVER_HOST`, `SERVER_PORT`     | `127.0.0.1`, `8080`, `0.0.0.0` in Docker                     |
-| Dashboard auth username         | `SERVER_AUTH_USERNAME`           | unset (auth off)                                             |
-| Dashboard auth password         | `SERVER_AUTH_PASSWORD`           | unset                                                        |
-| Dashboard auth password (hash)  | `SERVER_AUTH_PASSWORD_HASH`      | unset; bcrypt, wins over the plaintext password              |
-| Country database (MMDB file)    | `GEOIP_COUNTRY_DB_PATH`          | unset; usual install locations are probed, then disabled     |
-| Seconds between fetches         | `FETCH_INTERVAL`                 | `300`                                                        |
-| Seconds to drain on shutdown    | `SHUTDOWN_TIMEOUT_SECONDS`       | `10`                                                         |
-| Log level                       | `LOG_LEVEL`                      | `info`                                                       |
-| Log format: `console` or `json` | `LOG_FORMAT`                     | `console`                                                    |
+| Setting                         | Environment variable                       | Default                                                      |
+| ------------------------------- | ------------------------------------------ | ------------------------------------------------------------ |
+| IMAP host and port              | `IMAP_HOST`, `IMAP_PORT`                   | required, `993`                                              |
+| IMAP username and password      | `IMAP_USERNAME`, `IMAP_PASSWORD`           | required                                                     |
+| Mailbox to read                 | `IMAP_MAILBOX`                             | `INBOX`                                                      |
+| Implicit TLS                    | `IMAP_USE_TLS`                             | `true`                                                       |
+| STARTTLS on a plaintext port    | `IMAP_STARTTLS`                            | `false`                                                      |
+| Internal CA bundle, PEM         | `IMAP_TLS_CA_FILE`                         | unset                                                        |
+| Skip certificate verification   | `IMAP_TLS_SKIP_VERIFY`                     | `false`                                                      |
+| Mark fetched mail as seen       | `IMAP_MARK_AS_SEEN`                        | `true`                                                       |
+| Move processed mail to          | `IMAP_PROCESSED_MAILBOX`                   | unset                                                        |
+| Maildir intake instead of IMAP  | `MAILDIR_PATH`                             | unset                                                        |
+| Maildir deadletter mailbox      | `IMAP_DEADLETTER_BOX`                      | `DEADLETTER`                                                 |
+| Database file                   | `DATABASE_PATH`                            | `~/.parse-dmarc/db.sqlite`, `/data/parse-dmarc.db` in Docker |
+| HTTP listen                     | `SERVER_HOST`, `SERVER_PORT`               | `127.0.0.1`, `8080`, `0.0.0.0` in Docker                     |
+| Dashboard auth username         | `SERVER_AUTH_USERNAME`                     | unset (local login off)                                      |
+| Dashboard auth password         | `SERVER_AUTH_PASSWORD`                     | unset                                                        |
+| Dashboard auth password (hash)  | `SERVER_AUTH_PASSWORD_HASH`                | unset; bcrypt, wins over the plaintext password              |
+| Country database (MMDB file)    | `GEOIP_COUNTRY_DB_PATH`                    | unset; usual install locations are probed, then disabled     |
+| SSO (OIDC) enabled              | `OIDC_ENABLED`                             | `false`                                                      |
+| SSO issuer (Keycloak realm URL) | `OIDC_ISSUER`                              | unset; required when enabled                                 |
+| SSO client id and secret        | `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`     | unset; secret optional for a public client                   |
+| SSO callback URL override       | `OIDC_REDIRECT_URL`                        | derived from the request                                     |
+| SSO scopes                      | `OIDC_SCOPES`                              | `openid profile email` (`openid` always added)               |
+| SSO username claim              | `OIDC_USERNAME_CLAIM`                      | `preferred_username`                                         |
+| SSO groups claim and allow-list | `OIDC_GROUPS_CLAIM`, `OIDC_ALLOWED_GROUPS` | `groups`, unset (any authenticated account)                  |
+| SSO button label                | `OIDC_BUTTON_LABEL`                        | `Sign in with Keycloak`                                      |
+| SSO internal CA / skip verify   | `OIDC_TLS_CA_FILE`, `OIDC_TLS_SKIP_VERIFY` | unset, `false`                                               |
+| Seconds between fetches         | `FETCH_INTERVAL`                           | `300`                                                        |
+| Seconds to drain on shutdown    | `SHUTDOWN_TIMEOUT_SECONDS`                 | `10`                                                         |
+| Log level                       | `LOG_LEVEL`                                | `info`                                                       |
+| Log format: `console` or `json` | `LOG_FORMAT`                               | `console`                                                    |
 
 On `SIGTERM` or `SIGINT` the HTTP server stops accepting connections and gives in-flight requests `SHUTDOWN_TIMEOUT_SECONDS` to finish; only then is the database closed.
 
@@ -164,6 +173,33 @@ An IMAP server whose certificate comes from your own CA fails with `x509: certif
 On a host that already receives the reports, point `MAILDIR_PATH` at the Maildir (for example `/var/mail/dmarc/Maildir`) and no IMAP settings are needed: every fetch reads `<MAILDIR_PATH>/new` and moves each message to `<MAILDIR_PATH>/cur` once it has been parsed. The messages are read as whole emails, exactly as Postfix or Courier deliver them. A message no report can be read from, or whose report does not parse, is moved to `<MAILDIR_PATH>/DEADLETTER` (`IMAP_DEADLETTER_BOX`) instead, so an operator sees what the parser dropped.
 
 Dashboard authentication is off until both halves are set: `SERVER_AUTH_USERNAME` plus `SERVER_AUTH_PASSWORD`, or the same username with `SERVER_AUTH_PASSWORD_HASH` holding a bcrypt hash (`htpasswd -bnBC 10 <user> <password>` prints `user:hash`; take the hash part). The hash wins when both are set. With credentials configured, the dashboard shows its own login page: the server checks them once, mints a random session token, and sets it in an HttpOnly, SameSite=Lax cookie (Secure when the page is served over HTTPS). Sessions last 24 hours and slide forward while in use; signing out drops the server-side session. Repeated failures are rate limited. The login protects the report API and `/metrics`; the app shell and its assets stay public so the login page can load, and `/healthz` and `/readyz` stay open because they carry no report data and probes cannot sign in. Prometheus scrapes and scripts can keep using HTTP Basic with the same credentials instead of a cookie. Setting only one half is a startup error rather than a silently open dashboard. Serve it over HTTPS, a VPN or an SSH tunnel — not plain HTTP on the open internet.
+
+### Single sign-on with Keycloak
+
+SSO is built in and off by default. Enabling it adds a provider button to the login page; local username/password login stays available unless its credentials are removed, which makes the local account a break-glass fallback while SSO is the everyday path.
+
+Keycloak setup:
+
+1. Create an **OpenID Connect** client (for example `parse-dmarc`) with the **Standard flow** enabled and **PKCE** allowed (`S256`). A confidential client with a secret works; a public client without one works too, because PKCE is always sent.
+2. Register the callback exactly: `https://dmarc.example.com/api/auth/oidc/callback` (or set `OIDC_REDIRECT_URL` to whatever you registered). Add `https://dmarc.example.com` as a web origin.
+3. The issuer is the realm URL, for example `https://keycloak.example.com/realms/dmarc`.
+4. To restrict access, add a **Group Membership** mapper to the client with token claim name `groups`, then list the allowed groups (`/dmarc-admins` or `dmarc-admins`; nested paths also match) in `OIDC_ALLOWED_GROUPS`.
+
+Configuration, by environment variable (the same keys live under `oidc` in `config.json`):
+
+```sh
+OIDC_ENABLED=true
+OIDC_ISSUER=https://keycloak.example.com/realms/dmarc
+OIDC_CLIENT_ID=parse-dmarc
+OIDC_CLIENT_SECRET=...            # omit for a public client
+# Optional:
+OIDC_REDIRECT_URL=https://dmarc.example.com/api/auth/oidc/callback
+OIDC_ALLOWED_GROUPS=/dmarc-admins,/dmarc-viewers
+OIDC_USERNAME_CLAIM=preferred_username
+OIDC_BUTTON_LABEL=Sign in with Keycloak
+```
+
+The provider metadata is discovered from `<issuer>/.well-known/openid-configuration` on the first sign-in attempt, so the dashboard still starts when Keycloak is briefly down and the local login keeps working. The callback verifies the ID token signature, issuer, audience, expiry and nonce, and only then mints the same session cookie the local login uses; the signed-in username comes from the configured claim. Group membership is checked when an allow-list is set, and refused accounts are sent back to the login page with a message. A provider whose certificate comes from an internal CA can be trusted with `OIDC_TLS_CA_FILE`; `OIDC_TLS_SKIP_VERIFY=true` also connects and is the last resort. SSO requires the dashboard to be served over HTTPS in production, because the session cookie is marked Secure there and the provider will reject a plain-HTTP callback unless it is registered that way.
 
 Country lookup shows where each sending IP is registered: the top-sources list and report records carry the country next to the IP, and the dashboard's world map (right of the sources list) highlights every country that sent mail — red where some of it failed, green where it all passed — with failed/total counts on hover. The map filters to all countries, only those with failures, or only those passing. Point `geoip.country_db_path` in `config.json` (or `GEOIP_COUNTRY_DB_PATH`, alias `GEOIP_DB_PATH`) at a country MMDB file you downloaded, for example MaxMind's free GeoLite2-Country (account required) or DB-IP's country lite. The file is not bundled — its licence and update cadence are yours — so download it, keep it updated, and in Docker mount it and set the path (`-v ./GeoLite2-Country.mmdb:/data/GeoLite2-Country.mmdb:ro -e GEOIP_COUNTRY_DB_PATH=/data/GeoLite2-Country.mmdb`). Left empty, the usual locations are probed (`/usr/share/GeoIP/`, `/var/lib/parse-dmarc/`, `~/.parse-dmarc/`, `./`) and lookup stays off when none is found, leaving the country fields empty and the map grey. A country's totals come from `GET /api/countries`. Anycast and hosting ranges many databases label with a provider name instead of an ISO country are shown as Unknown rather than guessed, and a country's location is where the IP is registered, not where a person sent the mail.
 
@@ -184,7 +220,7 @@ The reports table is grouped by domain by default, one row per domain with its v
 
 `parse-dmarc --mcp` exposes the same data to an AI assistant over the Model Context Protocol: nine tools, from `get_statistics` to `parse_dmarc_report`, over stdio or HTTP with optional OAuth2. Setup and the tool list are in [docs/MCP.md](docs/MCP.md).
 
-The HTTP API behind the dashboard is `GET /api/statistics`, `/api/reports`, `/api/reports/{id}`, `/api/top-sources` (optional `domain`), `/api/countries` (optional `domain`), `/api/domains`, `/api/domains/{domain}`, `/api/session` and `/api/version`, plus `POST /api/login` and `/api/logout`. Set `SERVER_AUTH_USERNAME` with `SERVER_AUTH_PASSWORD` (or `SERVER_AUTH_PASSWORD_HASH`) to require the login for the API and metrics; without it they are open, so keep the port behind your reverse proxy or VPN. `/healthz` answers 200 while the process serves HTTP and `/readyz` 200 while the database answers too (503 otherwise), for liveness and readiness probes.
+The HTTP API behind the dashboard is `GET /api/statistics`, `/api/reports`, `/api/reports/{id}`, `/api/top-sources` (optional `domain`), `/api/countries` (optional `domain`), `/api/domains`, `/api/domains/{domain}`, `/api/session` and `/api/version`, plus `POST /api/login` and `/api/logout` and the `GET /api/auth/oidc/login` and `/api/auth/oidc/callback` SSO flow. Set `SERVER_AUTH_USERNAME` with `SERVER_AUTH_PASSWORD` (or `SERVER_AUTH_PASSWORD_HASH`), or enable OIDC, to require the login for the API and metrics; without either they are open, so keep the port behind your reverse proxy or VPN. `/healthz` answers 200 while the process serves HTTP and `/readyz` 200 while the database answers too (503 otherwise), for liveness and readiness probes.
 
 To serve the dashboard under a path such as `https://example.com/dmarc/`, have the proxy strip the prefix before forwarding, for example nginx's `location /dmarc/ { proxy_pass http://127.0.0.1:8080/; }` ([full example](contrib/nginx/default.conf)). The dashboard loads its assets and API relative to the page, so it needs no setting of its own.
 
@@ -192,16 +228,16 @@ To serve the dashboard under a path such as `https://example.com/dmarc/`, have t
 
 Two products, one maker, separate codebases. Parse DMARC is the whole of this repository: no enterprise directory, nothing to unlock. DMARCguard is a hosted, proprietary service that reads the reports for you and tells you what to change.
 
-|                 | Parse DMARC                                                                   | DMARCguard                                                                                                                                                             |
-| --------------- | ----------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Who runs it     | You: a binary or container, a mailbox, a volume                               | We do                                                                                                                                                                  |
-| What it reads   | DMARC aggregate reports                                                       | DMARC aggregate reports, TLS-RPT reports, failure reports on Pro, and DNS checks for 9 protocols: DMARC, SPF, DKIM, BIMI, MTA-STS, TLS-RPT, ARC, DANE, ARF (7 on Free) |
-| Sending sources | IP addresses                                                                  | 170 named senders, Mailchimp or SendGrid rather than an IP, each with the DNS change that fixes it                                                                     |
-| Alerts          | Prometheus rules you write                                                    | Email on Free; Slack, Teams, Discord and webhooks on Pro                                                                                                               |
-| Retention       | Whatever your disk holds                                                      | 30 days on Free, 1 year on Pro                                                                                                                                         |
-| Access control  | Optional login page with server-side sessions; keep behind your proxy for TLS | Accounts and 2FA; SAML SSO on Pro                                                                                                                                      |
-| Support         | GitHub issues                                                                 | Email                                                                                                                                                                  |
-| Price           | $0, Apache-2.0                                                                | Free for 2 domains, no credit card. Pro is $29/month including 2 domains                                                                                               |
+|                 | Parse DMARC                                                               | DMARCguard                                                                                                                                                             |
+| --------------- | ------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Who runs it     | You: a binary or container, a mailbox, a volume                           | We do                                                                                                                                                                  |
+| What it reads   | DMARC aggregate reports                                                   | DMARC aggregate reports, TLS-RPT reports, failure reports on Pro, and DNS checks for 9 protocols: DMARC, SPF, DKIM, BIMI, MTA-STS, TLS-RPT, ARC, DANE, ARF (7 on Free) |
+| Sending sources | IP addresses                                                              | 170 named senders, Mailchimp or SendGrid rather than an IP, each with the DNS change that fixes it                                                                     |
+| Alerts          | Prometheus rules you write                                                | Email on Free; Slack, Teams, Discord and webhooks on Pro                                                                                                               |
+| Retention       | Whatever your disk holds                                                  | 30 days on Free, 1 year on Pro                                                                                                                                         |
+| Access control  | Optional local login or Keycloak/OIDC SSO; keep behind your proxy for TLS | Accounts and 2FA; SAML SSO on Pro                                                                                                                                      |
+| Support         | GitHub issues                                                             | Email                                                                                                                                                                  |
+| Price           | $0, Apache-2.0                                                            | Free for 2 domains, no credit card. Pro is $29/month including 2 domains                                                                                               |
 
 Run Parse DMARC when you want the data on your own disk and one mailbox to watch. Use DMARCguard when you want the reports read for you, or you have more domains than evenings.
 

@@ -210,24 +210,37 @@ func clearSessionCookie(w http.ResponseWriter, r *http.Request) {
 }
 
 // sessionState is what the login page and the app ask for: whether auth is
-// configured at all, whether this client is signed in, and as whom.
+// configured at all, which sign-in methods are available, whether this
+// client is signed in, and as whom.
 type sessionState struct {
-	Authenticated bool   `json:"authenticated"`
-	AuthRequired  bool   `json:"auth_required"`
-	Username      string `json:"username,omitempty"`
+	Authenticated     bool   `json:"authenticated"`
+	AuthRequired      bool   `json:"auth_required"`
+	Username          string `json:"username,omitempty"`
+	SSOEnabled        bool   `json:"sso_enabled"`
+	SSOLabel          string `json:"sso_label,omitempty"`
+	LocalLoginEnabled bool   `json:"local_login_enabled"`
 }
 
 func (s *Server) currentSessionState(r *http.Request) sessionState {
 	if !s.authEnabled() {
 		return sessionState{Authenticated: true, AuthRequired: false}
 	}
-	if username, ok := s.sessions.get(sessionToken(r)); ok && username == s.authUsername {
-		return sessionState{Authenticated: true, AuthRequired: true, Username: username}
+	state := sessionState{
+		AuthRequired:      true,
+		SSOEnabled:        s.ssoEnabled(),
+		SSOLabel:          s.oidcCfg.ButtonLabel,
+		LocalLoginEnabled: s.localLoginEnabled(),
+	}
+	if username, ok := s.sessions.get(sessionToken(r)); ok {
+		state.Authenticated = true
+		state.Username = username
+		return state
 	}
 	if s.basicAuthOK(r) {
-		return sessionState{Authenticated: true, AuthRequired: true, Username: s.authUsername}
+		state.Authenticated = true
+		state.Username = s.authUsername
 	}
-	return sessionState{Authenticated: false, AuthRequired: true}
+	return state
 }
 
 // handleSession tells the frontend whether to show the login page. It
@@ -253,6 +266,12 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	if !s.authEnabled() {
 		s.writeJSON(w, sessionState{Authenticated: true, AuthRequired: false})
+		return
+	}
+	if !s.localLoginEnabled() {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write([]byte(`{"error":"local login is disabled; sign in through SSO"}`))
 		return
 	}
 
@@ -292,7 +311,14 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	s.loginLimiter.reset(client)
 	setSessionCookie(w, r, token)
 	s.log.Info().Str("user", s.authUsername).Str("client", client).Msg("dashboard login")
-	s.writeJSON(w, sessionState{Authenticated: true, AuthRequired: true, Username: s.authUsername})
+	s.writeJSON(w, sessionState{
+		Authenticated:     true,
+		AuthRequired:      true,
+		Username:          s.authUsername,
+		SSOEnabled:        s.ssoEnabled(),
+		SSOLabel:          s.oidcCfg.ButtonLabel,
+		LocalLoginEnabled: true,
+	})
 }
 
 // handleLogout drops the server-side session and expires the cookie.
@@ -303,5 +329,11 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	}
 	s.sessions.delete(sessionToken(r))
 	clearSessionCookie(w, r)
-	s.writeJSON(w, sessionState{Authenticated: false, AuthRequired: s.authEnabled()})
+	s.writeJSON(w, sessionState{
+		Authenticated:     false,
+		AuthRequired:      s.authEnabled(),
+		SSOEnabled:        s.ssoEnabled(),
+		SSOLabel:          s.oidcCfg.ButtonLabel,
+		LocalLoginEnabled: s.localLoginEnabled(),
+	})
 }

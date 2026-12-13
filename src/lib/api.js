@@ -134,6 +134,16 @@ export const getVersion = () => createApiClient().get("version").json();
 export const getSession = () => createApiClient().get("session").json();
 
 /**
+ * Absolute URL that starts the Keycloak/OpenID Connect sign-in flow. The
+ * browser navigates to it and the server redirects to the provider.
+ */
+export function oidcLoginUrl() {
+  const settingsStore = useSettingsStore();
+  const base = settingsStore.apiEndpoint.replace(/\/+$/, "");
+  return `${base}/auth/oidc/login`;
+}
+
+/**
  * Sign in with the dashboard credentials.
  * @param {string} username
  * @param {string} password

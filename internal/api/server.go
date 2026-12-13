@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/rs/zerolog"
 	"golang.org/x/crypto/bcrypt"
 
+	"github.com/dmarcguardhq/parse-dmarc/internal/config"
 	"github.com/dmarcguardhq/parse-dmarc/internal/geoip"
 	"github.com/dmarcguardhq/parse-dmarc/internal/metrics"
 	"github.com/dmarcguardhq/parse-dmarc/internal/storage"
@@ -40,11 +42,13 @@ type Server struct {
 	version         VersionInfo
 	shutdownTimeout time.Duration
 
-	// Dashboard credentials. Empty means the dashboard is open, as it was
-	// before auth existed; see authConfigError.
+	// Dashboard credentials. Empty means local username/password login is
+	// off; SSO can still require a login on its own. See authConfigError.
 	authUsername     string
 	authPassword     string
 	authPasswordHash string
+	oidcCfg          config.OIDCConfig
+	oidc             *oidcAuth
 	sessions         *sessionStore
 	loginLimiter     *loginLimiter
 
@@ -80,6 +84,14 @@ func WithAuth(username, password, passwordHash string) Option {
 	}
 }
 
+// WithOIDC enables single sign-on through an OpenID Connect provider
+// (Keycloak). Disabled config leaves the middleware untouched.
+func WithOIDC(cfg config.OIDCConfig) Option {
+	return func(s *Server) {
+		s.oidcCfg = cfg
+	}
+}
+
 // WithGeoResolver sets the country resolver used to enrich source IPs in
 // top-sources, report details and the countries endpoint.
 func WithGeoResolver(resolver geoip.Resolver) Option {
@@ -88,13 +100,24 @@ func WithGeoResolver(resolver geoip.Resolver) Option {
 	}
 }
 
-func (s *Server) authEnabled() bool {
+// localLoginEnabled reports whether a username and a password (or hash) are
+// configured for the built-in login form.
+func (s *Server) localLoginEnabled() bool {
 	return s.authUsername != "" && (s.authPassword != "" || s.authPasswordHash != "")
 }
 
+// ssoEnabled reports whether the OIDC provider is configured.
+func (s *Server) ssoEnabled() bool {
+	return s.oidcCfg.Enabled
+}
+
+func (s *Server) authEnabled() bool {
+	return s.localLoginEnabled() || s.ssoEnabled()
+}
+
 // authConfigError rejects a half-configured credential pair instead of
-// silently serving an open dashboard the operator meant to close, and a
-// bcrypt hash that does not parse.
+// silently serving an open dashboard the operator meant to close, a bcrypt
+// hash that does not parse, and an SSO block that cannot work.
 func (s *Server) authConfigError() error {
 	usernameSet := s.authUsername != ""
 	passwordSet := s.authPassword != "" || s.authPasswordHash != ""
@@ -104,6 +127,25 @@ func (s *Server) authConfigError() error {
 	if s.authPasswordHash != "" {
 		if _, err := bcrypt.Cost([]byte(s.authPasswordHash)); err != nil {
 			return fmt.Errorf("SERVER_AUTH_PASSWORD_HASH is not a valid bcrypt hash: %w", err)
+		}
+	}
+
+	if s.oidcCfg.Enabled {
+		if strings.TrimSpace(s.oidcCfg.Issuer) == "" {
+			return fmt.Errorf("OIDC_ISSUER is required when OIDC_ENABLED=true")
+		}
+		issuer, err := url.Parse(s.oidcCfg.Issuer)
+		if err != nil || (issuer.Scheme != "http" && issuer.Scheme != "https") || issuer.Host == "" {
+			return fmt.Errorf("OIDC_ISSUER must be an absolute http(s) URL, got %q", s.oidcCfg.Issuer)
+		}
+		if strings.TrimSpace(s.oidcCfg.ClientID) == "" {
+			return fmt.Errorf("OIDC_CLIENT_ID is required when OIDC_ENABLED=true")
+		}
+		if s.oidcCfg.RedirectURL != "" {
+			redirect, err := url.Parse(s.oidcCfg.RedirectURL)
+			if err != nil || (redirect.Scheme != "http" && redirect.Scheme != "https") || redirect.Host == "" {
+				return fmt.Errorf("OIDC_REDIRECT_URL must be an absolute http(s) URL, got %q", s.oidcCfg.RedirectURL)
+			}
 		}
 	}
 	return nil
@@ -125,7 +167,8 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 
 		path := r.URL.Path
 		if path == "/healthz" || path == "/readyz" ||
-			path == "/api/login" || path == "/api/logout" || path == "/api/session" {
+			path == "/api/login" || path == "/api/logout" || path == "/api/session" ||
+			path == "/api/auth/oidc/login" || path == "/api/auth/oidc/callback" {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -136,7 +179,7 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 			return
 		}
 
-		if username, ok := s.sessions.get(sessionToken(r)); ok && username == s.authUsername {
+		if _, ok := s.sessions.get(sessionToken(r)); ok {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -152,7 +195,12 @@ func (s *Server) authMiddleware(next http.Handler) http.Handler {
 }
 
 // basicAuthOK checks the HTTP Basic credentials some clients still send.
+// It only applies when local credentials exist; SSO users authenticate
+// through the provider, not with a password stored here.
 func (s *Server) basicAuthOK(r *http.Request) bool {
+	if !s.localLoginEnabled() {
+		return false
+	}
 	username, password, ok := r.BasicAuth()
 	if !ok {
 		return false
@@ -194,6 +242,9 @@ func NewServer(store *storage.Storage, host string, port int, m *metrics.Metrics
 	for _, opt := range opts {
 		opt(s)
 	}
+	if s.oidcCfg.Enabled {
+		s.oidc = newOIDCAuth(s.oidcCfg, log)
+	}
 	return s
 }
 
@@ -216,6 +267,8 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("/api/session", s.handleSession)
 	mux.HandleFunc("/api/login", s.handleLogin)
 	mux.HandleFunc("/api/logout", s.handleLogout)
+	mux.HandleFunc("/api/auth/oidc/login", s.handleOIDCLogin)
+	mux.HandleFunc("/api/auth/oidc/callback", s.handleOIDCCallback)
 	mux.HandleFunc("/api/version", s.handleVersion)
 	mux.HandleFunc("/healthz", s.handleHealthz)
 	mux.HandleFunc("/readyz", s.handleReadyz)
