@@ -2,16 +2,20 @@ package api
 
 import (
 	"context"
+	"crypto/subtle"
 	"embed"
 	"fmt"
 	"io/fs"
 	"net/http"
+	"sort"
 	"strconv"
 	"time"
 
 	"github.com/goccy/go-json"
 	"github.com/rs/zerolog"
+	"golang.org/x/crypto/bcrypt"
 
+	"github.com/dmarcguardhq/parse-dmarc/internal/geoip"
 	"github.com/dmarcguardhq/parse-dmarc/internal/metrics"
 	"github.com/dmarcguardhq/parse-dmarc/internal/storage"
 )
@@ -34,6 +38,15 @@ type Server struct {
 	addr            string
 	version         VersionInfo
 	shutdownTimeout time.Duration
+
+	// Dashboard credentials (HTTP Basic). Empty means the dashboard is
+	// open, as it was before auth existed; see authConfigError.
+	authUsername     string
+	authPassword     string
+	authPasswordHash string
+
+	// geoResolver enriches source IPs with countries; nil disables it.
+	geoResolver geoip.Resolver
 }
 
 // DefaultShutdownTimeout bounds how long in-flight requests may finish once
@@ -51,6 +64,74 @@ func WithShutdownTimeout(d time.Duration) Option {
 			s.shutdownTimeout = d
 		}
 	}
+}
+
+// WithAuth enables HTTP Basic authentication for the dashboard and its API.
+// passwordHash is a bcrypt hash; when set it takes precedence over the
+// plaintext password. All empty disables authentication.
+func WithAuth(username, password, passwordHash string) Option {
+	return func(s *Server) {
+		s.authUsername = username
+		s.authPassword = password
+		s.authPasswordHash = passwordHash
+	}
+}
+
+// WithGeoResolver sets the country resolver used to enrich source IPs in
+// top-sources, report details and the countries endpoint.
+func WithGeoResolver(resolver geoip.Resolver) Option {
+	return func(s *Server) {
+		s.geoResolver = resolver
+	}
+}
+
+func (s *Server) authEnabled() bool {
+	return s.authUsername != "" && (s.authPassword != "" || s.authPasswordHash != "")
+}
+
+// authConfigError rejects a half-configured credential pair instead of
+// silently serving an open dashboard the operator meant to close, and a
+// bcrypt hash that does not parse.
+func (s *Server) authConfigError() error {
+	usernameSet := s.authUsername != ""
+	passwordSet := s.authPassword != "" || s.authPasswordHash != ""
+	if usernameSet != passwordSet {
+		return fmt.Errorf("dashboard authentication needs both a username and a password: set SERVER_AUTH_USERNAME with SERVER_AUTH_PASSWORD or SERVER_AUTH_PASSWORD_HASH")
+	}
+	if s.authPasswordHash != "" {
+		if _, err := bcrypt.Cost([]byte(s.authPasswordHash)); err != nil {
+			return fmt.Errorf("SERVER_AUTH_PASSWORD_HASH is not a valid bcrypt hash: %w", err)
+		}
+	}
+	return nil
+}
+
+// authMiddleware requires HTTP Basic credentials when auth is configured.
+// The liveness/readiness probes stay open: they expose no report data, and
+// a probe cannot carry a password. CORS preflights never reach this
+// middleware, because the CORS layer wraps it and answers OPTIONS itself.
+func (s *Server) authMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !s.authEnabled() || r.URL.Path == "/healthz" || r.URL.Path == "/readyz" {
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		username, password, hasCredentials := r.BasicAuth()
+		userOK := subtle.ConstantTimeCompare([]byte(username), []byte(s.authUsername)) == 1
+		var passwordOK bool
+		if s.authPasswordHash != "" {
+			passwordOK = bcrypt.CompareHashAndPassword([]byte(s.authPasswordHash), []byte(password)) == nil
+		} else {
+			passwordOK = subtle.ConstantTimeCompare([]byte(password), []byte(s.authPassword)) == 1
+		}
+		if !hasCredentials || !userOK || !passwordOK {
+			w.Header().Set("WWW-Authenticate", `Basic realm="parse-dmarc", charset="UTF-8"`)
+			http.Error(w, "Unauthorized", http.StatusUnauthorized)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // NewServer creates a new API server
@@ -71,6 +152,10 @@ func NewServer(store *storage.Storage, host string, port int, m *metrics.Metrics
 
 // Start starts the HTTP server
 func (s *Server) Start(ctx context.Context) error {
+	if err := s.authConfigError(); err != nil {
+		return err
+	}
+
 	mux := http.NewServeMux()
 
 	// API routes
@@ -78,6 +163,7 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("/api/reports/", s.handleReportDetail)
 	mux.HandleFunc("/api/statistics", s.handleStatistics)
 	mux.HandleFunc("/api/top-sources", s.handleTopSources)
+	mux.HandleFunc("/api/countries", s.handleCountries)
 	mux.HandleFunc("/api/version", s.handleVersion)
 	mux.HandleFunc("/healthz", s.handleHealthz)
 	mux.HandleFunc("/readyz", s.handleReadyz)
@@ -119,11 +205,13 @@ func (s *Server) Start(ctx context.Context) error {
 		})
 	}
 
-	// Build handler chain: CORS -> Metrics -> Routes
+	// Build handler chain: CORS -> Auth -> Metrics -> Routes. CORS stays
+	// outermost so preflight requests are answered without credentials.
 	var handler http.Handler = mux
 	if s.metrics != nil {
 		handler = s.metrics.HTTPMiddleware(handler)
 	}
+	handler = s.authMiddleware(handler)
 	handler = s.corsMiddleware(handler)
 
 	server := newHTTPServer(s.addr, handler)
@@ -181,7 +269,7 @@ func (s *Server) corsMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
 
 		if r.Method == "OPTIONS" {
 			w.WriteHeader(http.StatusOK)
@@ -248,6 +336,10 @@ func (s *Server) handleReportDetail(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	for i := range report.Records {
+		report.Records[i].Row.CountryCode, report.Records[i].Row.CountryName = s.countryFor(report.Records[i].Row.SourceIP)
+	}
+
 	s.writeJSON(w, report)
 }
 
@@ -287,7 +379,94 @@ func (s *Server) handleTopSources(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.enrichTopSources(sources)
+
 	s.writeJSON(w, sources)
+}
+
+// CountryStat aggregates every source IP registered in one country.
+type CountryStat struct {
+	CountryCode string `json:"country_code"`
+	CountryName string `json:"country_name"`
+	Count       int    `json:"count"`
+	Pass        int    `json:"pass"`
+	Fail        int    `json:"fail"`
+	SourceIPs   int    `json:"source_ip_count"`
+}
+
+// groupByCountry folds per-IP totals into per-country totals. IPs with no
+// resolved country (private ranges, or no database configured) land in one
+// "Unknown" bucket with an empty code, so the map can say so honestly
+// instead of guessing. Ordered by failures first, then volume: the map
+// exists to show where mail fails.
+func groupByCountry(sources []storage.TopSourceIP, resolver geoip.Resolver) []CountryStat {
+	byCode := make(map[string]*CountryStat)
+	for _, source := range sources {
+		code, name := "", "Unknown"
+		if resolver != nil {
+			if country, ok := resolver.Lookup(source.SourceIP); ok {
+				code, name = country.Code, country.Name
+			}
+		}
+		stat, seen := byCode[code]
+		if !seen {
+			stat = &CountryStat{CountryCode: code, CountryName: name}
+			byCode[code] = stat
+		}
+		stat.Count += source.Count
+		stat.Pass += source.Pass
+		stat.Fail += source.Fail
+		stat.SourceIPs++
+	}
+
+	groups := make([]CountryStat, 0, len(byCode))
+	for _, stat := range byCode {
+		groups = append(groups, *stat)
+	}
+	sort.Slice(groups, func(i, j int) bool {
+		if groups[i].Fail != groups[j].Fail {
+			return groups[i].Fail > groups[j].Fail
+		}
+		if groups[i].Count != groups[j].Count {
+			return groups[i].Count > groups[j].Count
+		}
+		return groups[i].CountryName < groups[j].CountryName
+	})
+	return groups
+}
+
+// handleCountries returns message totals grouped by source country.
+func (s *Server) handleCountries(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	sources, err := s.storage.GetSourceIPStats()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	s.writeJSON(w, groupByCountry(sources, s.geoResolver))
+}
+
+// countryFor resolves one IP through the configured resolver, if any.
+func (s *Server) countryFor(ip string) (code, name string) {
+	if s.geoResolver == nil {
+		return "", ""
+	}
+	country, ok := s.geoResolver.Lookup(ip)
+	if !ok {
+		return "", ""
+	}
+	return country.Code, country.Name
+}
+
+func (s *Server) enrichTopSources(sources []storage.TopSourceIP) {
+	for i := range sources {
+		sources[i].CountryCode, sources[i].CountryName = s.countryFor(sources[i].SourceIP)
+	}
 }
 
 // handleVersion returns the build the server runs

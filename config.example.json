@@ -16,6 +16,9 @@
     "path": "",
     "deadletter_mailbox": "DEADLETTER"
   },
+  "geoip": {
+    "country_db_path": ""
+  },
   "server": {
     "port": 8080
   }

@@ -59,6 +59,12 @@ type Row struct {
 	SourceIP        string          `xml:"source_ip"`
 	Count           int             `xml:"count"`
 	PolicyEvaluated PolicyEvaluated `xml:"policy_evaluated"`
+
+	// CountryCode/CountryName are filled in by the API layer from its
+	// GeoIP resolver when a report detail is served. They never come from
+	// the wire (xml:"-") and stay empty without a country database.
+	CountryCode string `xml:"-"`
+	CountryName string `xml:"-"`
 }
 
 // PolicyEvaluated shows the result of policy evaluation

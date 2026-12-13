@@ -116,3 +116,64 @@ func TestGenerateSampleLeavesHostToTheEnvironment(t *testing.T) {
 		t.Fatalf("want SERVER_HOST to reach the generated sample, got %q", cfg.Server.Host)
 	}
 }
+
+// Dashboard credentials ride the same env-first/file-overrides loading as
+// every other setting, and the sample must not pin empty auth values that
+// would silently override SERVER_AUTH_* from the environment.
+func TestServerAuthFromEnv(t *testing.T) {
+	t.Setenv("DATABASE_PATH", filepath.Join(t.TempDir(), "db.sqlite"))
+	t.Setenv("SERVER_AUTH_USERNAME", "operator")
+	t.Setenv("SERVER_AUTH_PASSWORD", "s3cret")
+
+	cfg, err := Load(filepath.Join(t.TempDir(), "absent.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Server.AuthUsername != "operator" || cfg.Server.AuthPassword != "s3cret" {
+		t.Fatalf("want env credentials in the loaded config, got user=%q password=%q",
+			cfg.Server.AuthUsername, cfg.Server.AuthPassword)
+	}
+	if !cfg.Server.AuthEnabled() {
+		t.Fatal("want AuthEnabled once username and password are set")
+	}
+}
+
+func TestGenerateSampleLeavesAuthUnsetAndShowsGeoIP(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	if err := GenerateSample(path); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sample struct {
+		Server map[string]any `json:"server"`
+		GeoIP  map[string]any `json:"geoip"`
+	}
+	if err := json.Unmarshal(data, &sample); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"auth_username", "auth_password", "auth_password_hash"} {
+		if _, ok := sample.Server[key]; ok {
+			t.Fatalf("sample must leave %s to the environment, got:\n%s", key, data)
+		}
+	}
+	if got, ok := sample.GeoIP["country_db_path"]; !ok || got != "" {
+		t.Fatalf("sample should show an empty geoip.country_db_path, got %v:\n%s", sample.GeoIP, data)
+	}
+}
+
+func TestGeoIPPathFromEnv(t *testing.T) {
+	t.Setenv("DATABASE_PATH", filepath.Join(t.TempDir(), "db.sqlite"))
+	t.Setenv("GEOIP_COUNTRY_DB_PATH", "/srv/geo/GeoLite2-Country.mmdb")
+
+	cfg, err := Load(filepath.Join(t.TempDir(), "absent.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.GeoIP.CountryDBPath != "/srv/geo/GeoLite2-Country.mmdb" {
+		t.Fatalf("want GEOIP_COUNTRY_DB_PATH in the config, got %q", cfg.GeoIP.CountryDBPath)
+	}
+}

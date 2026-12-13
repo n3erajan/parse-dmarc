@@ -12,6 +12,7 @@ import (
 
 	"github.com/dmarcguardhq/parse-dmarc/internal/api"
 	"github.com/dmarcguardhq/parse-dmarc/internal/config"
+	"github.com/dmarcguardhq/parse-dmarc/internal/geoip"
 	"github.com/dmarcguardhq/parse-dmarc/internal/imap"
 	"github.com/dmarcguardhq/parse-dmarc/internal/logger"
 	"github.com/dmarcguardhq/parse-dmarc/internal/maildir"
@@ -73,9 +74,36 @@ func run(ctx context.Context, version, commit, date string) error {
 	ctx, stop := signal.NotifyContext(ctx, syscall.SIGHUP, syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	// Country lookup for the dashboard. GEOIP_DB_PATH is accepted as an
+	// alias for the configured path; with neither set, the usual install
+	// locations are probed and lookup simply stays off when none exists.
+	geoPath := cfg.GeoIP.CountryDBPath
+	if geoPath == "" {
+		geoPath = os.Getenv("GEOIP_DB_PATH")
+	}
+	resolver, usedGeoPath, err := geoip.Open(geoPath)
+	if err != nil {
+		return fmt.Errorf("country lookup: %w", err)
+	}
+	if resolver != nil {
+		defer func() { _ = resolver.Close() }()
+		log.Info().Str("path", usedGeoPath).Msg("country lookup enabled")
+	}
+
+	serverOpts := []api.Option{
+		api.WithShutdownTimeout(time.Duration(cfg.Server.ShutdownTimeoutSeconds) * time.Second),
+		api.WithAuth(cfg.Server.AuthUsername, cfg.Server.AuthPassword, cfg.Server.AuthPasswordHash),
+	}
+	if cfg.Server.AuthEnabled() {
+		log.Info().Str("user", cfg.Server.AuthUsername).Msg("dashboard authentication enabled")
+	}
+	if resolver != nil {
+		serverOpts = append(serverOpts, api.WithGeoResolver(resolver))
+	}
+
 	server := api.NewServer(store, cfg.Server.Host, cfg.Server.Port, m, log,
 		api.VersionInfo{Version: version, Commit: commit, Date: date},
-		api.WithShutdownTimeout(time.Duration(cfg.Server.ShutdownTimeoutSeconds)*time.Second))
+		serverOpts...)
 	serverErrChan := make(chan error, 1)
 	go func() {
 		serverErrChan <- server.Start(ctx)
