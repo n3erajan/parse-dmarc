@@ -190,16 +190,16 @@ To serve the dashboard under a path such as `https://example.com/dmarc/`, have t
 
 Two products, one maker, separate codebases. Parse DMARC is the whole of this repository: no enterprise directory, nothing to unlock. DMARCguard is a hosted, proprietary service that reads the reports for you and tells you what to change.
 
-|                 | Parse DMARC                                     | DMARCguard                                                                                                                                                             |
-| --------------- | ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Who runs it     | You: a binary or container, a mailbox, a volume | We do                                                                                                                                                                  |
-| What it reads   | DMARC aggregate reports                         | DMARC aggregate reports, TLS-RPT reports, failure reports on Pro, and DNS checks for 9 protocols: DMARC, SPF, DKIM, BIMI, MTA-STS, TLS-RPT, ARC, DANE, ARF (7 on Free) |
-| Sending sources | IP addresses                                    | 170 named senders, Mailchimp or SendGrid rather than an IP, each with the DNS change that fixes it                                                                     |
-| Alerts          | Prometheus rules you write                      | Email on Free; Slack, Teams, Discord and webhooks on Pro                                                                                                               |
-| Retention       | Whatever your disk holds                        | 30 days on Free, 1 year on Pro                                                                                                                                         |
+|                 | Parse DMARC                                              | DMARCguard                                                                                                                                                             |
+| --------------- | -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Who runs it     | You: a binary or container, a mailbox, a volume          | We do                                                                                                                                                                  |
+| What it reads   | DMARC aggregate reports                                  | DMARC aggregate reports, TLS-RPT reports, failure reports on Pro, and DNS checks for 9 protocols: DMARC, SPF, DKIM, BIMI, MTA-STS, TLS-RPT, ARC, DANE, ARF (7 on Free) |
+| Sending sources | IP addresses                                             | 170 named senders, Mailchimp or SendGrid rather than an IP, each with the DNS change that fixes it                                                                     |
+| Alerts          | Prometheus rules you write                               | Email on Free; Slack, Teams, Discord and webhooks on Pro                                                                                                               |
+| Retention       | Whatever your disk holds                                 | 30 days on Free, 1 year on Pro                                                                                                                                         |
 | Access control  | Optional HTTP Basic auth; keep behind your proxy for TLS | Accounts and 2FA; SAML SSO on Pro                                                                                                                                      |
-| Support         | GitHub issues                                   | Email                                                                                                                                                                  |
-| Price           | $0, Apache-2.0                                  | Free for 2 domains, no credit card. Pro is $29/month including 2 domains                                                                                               |
+| Support         | GitHub issues                                            | Email                                                                                                                                                                  |
+| Price           | $0, Apache-2.0                                           | Free for 2 domains, no credit card. Pro is $29/month including 2 domains                                                                                               |
 
 Run Parse DMARC when you want the data on your own disk and one mailbox to watch. Use DMARCguard when you want the reports read for you, or you have more domains than evenings.
 
