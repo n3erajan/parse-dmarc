@@ -6,16 +6,27 @@ const props = defineProps({
     type: Array,
     default: () => [],
   },
+  domains: {
+    type: Array,
+    default: () => [],
+  },
 });
 
-const emit = defineEmits(["view-details"]);
+const emit = defineEmits(["view-details", "view-domain"]);
 
+// Domain grouping is the default: the reports exist to answer "what is
+// happening with this domain", and organization rows are one click away.
+const groupBy = ref("domain");
+// The domain view can be narrowed to domains that have failures or to
+// domains whose mail all passed; the failed count on each row toggles this.
+const domainFilter = ref("all");
 const searchQuery = ref("");
 
-// Filter reports based on search query
+const normalizedQuery = computed(() => searchQuery.value.trim().toLowerCase());
+
 const filteredReports = computed(() => {
-  if (!searchQuery.value) return props.reports;
-  const query = searchQuery.value.toLowerCase();
+  if (!normalizedQuery.value) return props.reports;
+  const query = normalizedQuery.value;
   return props.reports.filter(
     (report) =>
       report.org_name?.toLowerCase().includes(query) ||
@@ -23,10 +34,36 @@ const filteredReports = computed(() => {
   );
 });
 
-// Helper to format dates
+const filteredDomains = computed(() => {
+  const query = normalizedQuery.value;
+  return props.domains.filter((domain) => {
+    if (query && !domain.domain?.toLowerCase().includes(query)) {
+      return false;
+    }
+    if (domainFilter.value === "failed") {
+      return domain.failed_messages > 0;
+    }
+    if (domainFilter.value === "passing") {
+      return domain.failed_messages === 0;
+    }
+    return true;
+  });
+});
+
+const failedDomainCount = computed(
+  () => props.domains.filter((domain) => domain.failed_messages > 0).length,
+);
+
+function toggleFailedFilter() {
+  domainFilter.value = domainFilter.value === "failed" ? "all" : "failed";
+}
+
+const searchPlaceholder = computed(() =>
+  groupBy.value === "domain" ? "Filter domain…" : "Filter domain or org…",
+);
+
 const formatDate = (timestamp) => {
   if (!timestamp) return "N/A";
-  // Handle unix timestamp (seconds)
   const date = new Date(timestamp * 1000);
   return new Intl.DateTimeFormat("en-US", {
     month: "short",
@@ -35,6 +72,8 @@ const formatDate = (timestamp) => {
     minute: "2-digit",
   }).format(date);
 };
+
+const formatNumber = (num) => new Intl.NumberFormat().format(num || 0);
 
 // The backend classifies each report (report.status); this only labels it.
 const STATUS_LABEL = {
@@ -48,7 +87,62 @@ const STATUS_LABEL = {
 <template>
   <div class="card table-container">
     <div class="table-toolbar">
-      <h2 class="section-title">Recent Reports</h2>
+      <div class="toolbar-left">
+        <h2 class="section-title">Reports</h2>
+        <div class="group-toggle" role="group" aria-label="Group reports by">
+          <button
+            type="button"
+            :class="{ active: groupBy === 'domain' }"
+            :aria-pressed="groupBy === 'domain'"
+            @click="groupBy = 'domain'"
+          >
+            By domain
+          </button>
+          <button
+            type="button"
+            :class="{ active: groupBy === 'organization' }"
+            :aria-pressed="groupBy === 'organization'"
+            @click="groupBy = 'organization'"
+          >
+            By organization
+          </button>
+        </div>
+
+        <div
+          v-if="groupBy === 'domain'"
+          class="status-filter"
+          role="group"
+          aria-label="Filter domains by delivery result"
+        >
+          <button
+            type="button"
+            :class="{ active: domainFilter === 'all' }"
+            :aria-pressed="domainFilter === 'all'"
+            @click="domainFilter = 'all'"
+          >
+            All
+          </button>
+          <button
+            type="button"
+            :class="{ active: domainFilter === 'failed' }"
+            :aria-pressed="domainFilter === 'failed'"
+            @click="domainFilter = 'failed'"
+          >
+            Has failures
+            <span v-if="failedDomainCount" class="filter-count">{{
+              failedDomainCount
+            }}</span>
+          </button>
+          <button
+            type="button"
+            :class="{ active: domainFilter === 'passing' }"
+            :aria-pressed="domainFilter === 'passing'"
+            @click="domainFilter = 'passing'"
+          >
+            Passing
+          </button>
+        </div>
+      </div>
 
       <div class="search-wrapper">
         <svg
@@ -66,14 +160,131 @@ const STATUS_LABEL = {
         <input
           type="text"
           v-model="searchQuery"
-          placeholder="Filter domain or org..."
+          :placeholder="searchPlaceholder"
           class="search-input"
-          aria-label="Filter domain or organization"
+          aria-label="Filter reports"
         />
       </div>
     </div>
 
-    <div class="table-responsive">
+    <!-- Domain grouping: one row per domain, click opens its overview -->
+    <div v-if="groupBy === 'domain'" class="table-responsive">
+      <table class="report-table">
+        <thead>
+          <tr>
+            <th class="col-domain">Domain</th>
+            <th class="col-num text-right">Reports</th>
+            <th class="col-num text-right">Messages</th>
+            <th class="col-rate text-right">Compliance</th>
+            <th class="col-num text-right">Failed</th>
+            <th class="col-num text-right">Sources</th>
+            <th class="col-policy">Policy</th>
+            <th class="col-date">Last report</th>
+            <th class="col-action"></th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr
+            v-for="domain in filteredDomains"
+            :key="domain.domain"
+            class="clickable-row"
+            @click="emit('view-domain', domain.domain)"
+          >
+            <td class="col-domain">
+              <div class="domain-cell">
+                <span class="domain-icon">
+                  <svg
+                    width="15"
+                    height="15"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2"
+                  >
+                    <circle cx="12" cy="12" r="10" />
+                    <path d="M2 12h20" />
+                    <path
+                      d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"
+                    />
+                  </svg>
+                </span>
+                <span class="domain-name font-mono">{{ domain.domain }}</span>
+              </div>
+            </td>
+            <td class="col-num text-right font-mono">
+              {{ formatNumber(domain.reports) }}
+            </td>
+            <td class="col-num text-right font-mono">
+              {{ formatNumber(domain.total_messages) }}
+            </td>
+            <td class="col-rate text-right font-mono">
+              <span
+                :class="
+                  domain.compliance_rate == null
+                    ? ''
+                    : domain.compliance_rate >= 95
+                      ? 'rate-good'
+                      : domain.compliance_rate >= 80
+                        ? 'rate-warn'
+                        : 'rate-bad'
+                "
+              >
+                {{
+                  domain.compliance_rate == null
+                    ? "—"
+                    : domain.compliance_rate.toFixed(1) + "%"
+                }}
+              </span>
+            </td>
+            <td class="col-num text-right font-mono">
+              <button
+                v-if="domain.failed_messages > 0"
+                type="button"
+                class="fail-count"
+                :class="{ active: domainFilter === 'failed' }"
+                title="Show only domains with failures"
+                @click.stop="toggleFailedFilter"
+              >
+                {{ formatNumber(domain.failed_messages) }}
+              </button>
+              <span v-else class="text-muted">0</span>
+            </td>
+            <td class="col-num text-right font-mono text-muted">
+              {{ formatNumber(domain.source_ip_count) }}
+            </td>
+            <td class="col-policy">
+              <span
+                class="policy-badge"
+                :class="'policy-' + (domain.policy_p || 'none')"
+              >
+                {{ domain.policy_p || "none" }}
+              </span>
+            </td>
+            <td class="col-date text-muted">
+              {{ formatDate(domain.last_seen) }}
+            </td>
+            <td class="col-action">
+              <svg
+                class="arrow-icon"
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <polyline points="9 18 15 12 9 6" />
+              </svg>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <!-- Organization grouping: one row per report, as before -->
+    <div v-else class="table-responsive">
       <table class="report-table">
         <thead>
           <tr>
@@ -170,7 +381,14 @@ const STATUS_LABEL = {
       </table>
     </div>
 
-    <div v-if="filteredReports.length === 0" class="empty-table">
+    <div
+      v-if="
+        groupBy === 'domain'
+          ? filteredDomains.length === 0
+          : filteredReports.length === 0
+      "
+      class="empty-table"
+    >
       <svg
         width="48"
         height="48"
@@ -184,14 +402,19 @@ const STATUS_LABEL = {
         <line x1="12" y1="18" x2="12" y2="12" />
         <line x1="9" y1="15" x2="15" y2="15" />
       </svg>
-      <p v-if="searchQuery">No reports matching "{{ searchQuery }}"</p>
-      <p v-else>No reports found.</p>
+      <p v-if="searchQuery">No results matching "{{ searchQuery }}"</p>
+      <p v-else-if="groupBy === 'domain' && domainFilter === 'failed'">
+        No domains with failed mail.
+      </p>
+      <p v-else-if="groupBy === 'domain' && domainFilter === 'passing'">
+        No domains with all mail passing.
+      </p>
+      <p v-else>No data available yet.</p>
     </div>
   </div>
 </template>
 
 <style scoped>
-/* --- Container --- */
 .table-container {
   background: var(--bg-card);
   border: 1px solid var(--border-subtle);
@@ -211,6 +434,13 @@ const STATUS_LABEL = {
   gap: 12px;
 }
 
+.toolbar-left {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
 .section-title {
   font-size: 1rem;
   font-weight: 600;
@@ -218,7 +448,108 @@ const STATUS_LABEL = {
   color: var(--text-main);
 }
 
-/* --- Search Input --- */
+.group-toggle {
+  display: inline-flex;
+  padding: 2px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--bg-app);
+}
+
+.group-toggle button {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--font-sans);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  padding: 5px 12px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition:
+    background 0.15s,
+    color 0.15s;
+}
+
+.group-toggle button:hover {
+  color: var(--text-main);
+}
+
+.group-toggle button.active {
+  background: var(--c-primary);
+  color: #fff;
+}
+
+.status-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.status-filter button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-card);
+  color: var(--text-muted);
+  font-family: var(--font-sans);
+  font-size: 0.75rem;
+  font-weight: 500;
+  padding: 4px 10px;
+  border-radius: 99px;
+  cursor: pointer;
+  transition:
+    background 0.15s,
+    border-color 0.15s,
+    color 0.15s;
+}
+
+.status-filter button:hover {
+  color: var(--text-main);
+  border-color: var(--c-primary);
+}
+
+.status-filter button.active {
+  background: var(--c-primary-soft, var(--bg-app));
+  border-color: var(--c-primary);
+  color: var(--c-primary);
+}
+
+.filter-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 99px;
+  background: var(--c-danger-soft);
+  color: var(--c-danger);
+  font-size: 0.6875rem;
+  font-weight: 700;
+}
+
+.fail-count {
+  border: none;
+  background: transparent;
+  padding: 2px 6px;
+  border-radius: 5px;
+  color: var(--c-danger);
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  font-weight: 700;
+  cursor: pointer;
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+
+.fail-count:hover,
+.fail-count.active {
+  background: var(--c-danger-soft);
+  text-decoration: none;
+}
+
 .search-wrapper {
   position: relative;
   width: 240px;
@@ -251,7 +582,6 @@ const STATUS_LABEL = {
   border-color: var(--c-primary);
 }
 
-/* --- Table Structure --- */
 .table-responsive {
   width: 100%;
   overflow-x: auto;
@@ -283,7 +613,6 @@ td {
   transition: background 0.15s;
 }
 
-/* --- Row Interaction --- */
 .clickable-row {
   cursor: pointer;
 }
@@ -298,13 +627,15 @@ td {
   border-bottom: none;
 }
 
-/* --- Column Specifics --- */
-.org-cell {
+.org-cell,
+.domain-cell {
   display: flex;
   align-items: center;
   gap: 10px;
 }
-.org-icon {
+
+.org-icon,
+.domain-icon {
   width: 28px;
   height: 28px;
   background: var(--bg-app);
@@ -315,8 +646,18 @@ td {
   color: var(--text-muted);
   flex-shrink: 0;
 }
+
+.domain-icon {
+  width: 24px;
+  height: 24px;
+}
+
 .org-name {
   font-weight: 500;
+}
+
+.domain-name {
+  font-weight: 600;
 }
 
 .font-mono {
@@ -332,6 +673,24 @@ td {
   text-align: right;
 }
 
+.text-danger {
+  color: var(--c-danger);
+  font-weight: 600;
+}
+
+.rate-good {
+  color: var(--c-success);
+  font-weight: 600;
+}
+.rate-warn {
+  color: var(--c-warning);
+  font-weight: 600;
+}
+.rate-bad {
+  color: var(--c-danger);
+  font-weight: 600;
+}
+
 .arrow-icon {
   color: var(--border-subtle);
   transition:
@@ -339,7 +698,6 @@ td {
     color 0.2s;
 }
 
-/* --- Policy Badge --- */
 .policy-badge {
   display: inline-block;
   padding: 2px 8px;
@@ -366,7 +724,6 @@ td {
   color: var(--c-danger);
 }
 
-/* --- Status Badges --- */
 .badge {
   display: inline-flex;
   align-items: center;
@@ -385,31 +742,26 @@ td {
   background-color: currentColor;
 }
 
-/* Pass (Green) */
 .status-pass {
   background-color: var(--c-success-soft);
   color: var(--c-success);
 }
 
-/* Warn (Amber) */
 .status-warn {
   background-color: var(--c-warning-soft);
   color: var(--c-warning);
 }
 
-/* Fail (Red) */
 .status-fail {
   background-color: var(--c-danger-soft);
   color: var(--c-danger);
 }
 
-/* Empty null report (Neutral) */
 .status-empty {
   background-color: var(--border-subtle);
   color: var(--text-muted);
 }
 
-/* --- Empty State --- */
 .empty-table {
   padding: 48px 20px;
   text-align: center;
@@ -429,7 +781,6 @@ td {
   font-size: 0.875rem;
 }
 
-/* --- Responsive --- */
 @media (max-width: 768px) {
   .table-toolbar {
     flex-direction: column;

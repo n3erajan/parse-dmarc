@@ -1,41 +1,48 @@
 <script setup>
-import { computed, onMounted, onUnmounted, ref } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 import DashboardHero from "./components/dashboard/DashboardHero.vue";
 import RecentReports from "./components/dashboard/RecentReports.vue";
 import ReportDrawer from "./components/dashboard/ReportDrawer.vue";
+import DomainDrawer from "./components/dashboard/DomainDrawer.vue";
 import WorldMap from "./components/dashboard/WorldMap.vue";
+import LoginView from "./components/auth/LoginView.vue";
 import DnsGenerator from "./components/tools/DnsGenerator.vue";
 import SettingsModal from "./components/settings/SettingsModal.vue";
 import {
   getStatistics,
   getTopSources,
   getCountries,
+  getDomains,
+  getDomainOverview,
   getReports,
   getReportById,
   getVersion,
 } from "./lib/api.js";
 import { flagEmoji } from "./lib/country.js";
-import { useThemeStore } from "./stores";
+import { useThemeStore, useAuthStore } from "./stores";
 import "./assets/base.css";
 
 // Stores
 const themeStore = useThemeStore();
+const auth = useAuthStore();
 
 // State
 const statistics = ref(null);
 const topSources = ref([]);
 const countries = ref([]);
+const domains = ref([]);
 const reports = ref([]);
 const selectedReport = ref(null);
 const loading = ref(true);
 const loadingDetail = ref(false);
 const isDrawerOpen = ref(false);
 const isSettingsOpen = ref(false);
+const domainDrawerOpen = ref(false);
+const selectedDomain = ref("");
+const domainOverview = ref(null);
+const loadingDomain = ref(false);
 const currentView = ref("dashboard"); // 'dashboard' | 'generator'
 const buildInfo = ref(null);
-
-// Auto-refresh interval
-let refreshInterval = null;
 
 // Data fetching
 const fetchStatistics = async () => {
@@ -70,12 +77,21 @@ const fetchReports = async () => {
   }
 };
 
+const fetchDomains = async () => {
+  try {
+    domains.value = await getDomains();
+  } catch (error) {
+    console.error("Failed to fetch domains:", error);
+  }
+};
+
 const loadData = async () => {
   loading.value = true;
   await Promise.all([
     fetchStatistics(),
     fetchTopSources(),
     fetchCountries(),
+    fetchDomains(),
     fetchReports(),
   ]);
   loading.value = false;
@@ -104,6 +120,34 @@ const closeDrawer = () => {
   setTimeout(() => {
     selectedReport.value = null;
   }, 300);
+};
+
+// Domain drill-down handling. The overview replaces the report drawer while
+// it is open; opening a report from it closes the domain panel first.
+const openDomainOverview = async (domain) => {
+  selectedDomain.value = domain;
+  domainOverview.value = null;
+  domainDrawerOpen.value = true;
+  loadingDomain.value = true;
+  try {
+    domainOverview.value = await getDomainOverview(domain);
+  } catch (error) {
+    console.error("Failed to fetch domain overview:", error);
+  } finally {
+    loadingDomain.value = false;
+  }
+};
+
+const closeDomainDrawer = () => {
+  domainDrawerOpen.value = false;
+  setTimeout(() => {
+    domainOverview.value = null;
+  }, 300);
+};
+
+const openReportFromDomain = async (report) => {
+  closeDomainDrawer();
+  await openReportDetails(report);
 };
 
 // Computed values for hero component. Health and the pass rate arrive
@@ -155,22 +199,74 @@ const fetchVersion = async () => {
 };
 
 // Lifecycle
-onMounted(() => {
-  loadData();
-  fetchVersion();
-  // Auto-refresh every 5 minutes
-  refreshInterval = setInterval(loadData, 5 * 60 * 1000);
-});
+let refreshInterval = null;
 
-onUnmounted(() => {
+const startRefresh = () => {
+  if (refreshInterval) return;
+  refreshInterval = setInterval(loadData, 5 * 60 * 1000);
+};
+
+const stopRefresh = () => {
   if (refreshInterval) {
     clearInterval(refreshInterval);
+    refreshInterval = null;
   }
+};
+
+const startDashboard = () => {
+  loadData();
+  fetchVersion();
+  startRefresh();
+};
+
+const handleSignOut = async () => {
+  stopRefresh();
+  closeDrawer();
+  closeDomainDrawer();
+  await auth.signOut();
+};
+
+// A 401 from any API call means the session expired server-side; the auth
+// store drops the user and the login page takes over.
+const handleUnauthorized = () => {
+  stopRefresh();
+  auth.expire();
+};
+
+onMounted(async () => {
+  window.addEventListener("pdmarc:unauthorized", handleUnauthorized);
+  await auth.init();
+  if (auth.authenticated) {
+    startDashboard();
+  }
+});
+
+watch(
+  () => auth.authenticated,
+  (signedIn) => {
+    if (signedIn) {
+      startDashboard();
+    } else {
+      stopRefresh();
+    }
+  },
+);
+
+onUnmounted(() => {
+  stopRefresh();
+  window.removeEventListener("pdmarc:unauthorized", handleUnauthorized);
 });
 </script>
 
 <template>
-  <div class="app">
+  <!-- Login gate: the app shell and every API call stay behind it. -->
+  <LoginView v-if="auth.ready && !auth.authenticated" />
+
+  <div v-else-if="!auth.ready" class="boot-screen">
+    <div class="boot-spinner" aria-label="Loading"></div>
+  </div>
+
+  <div v-else class="app">
     <!-- Navigation -->
     <nav class="nav">
       <div class="nav-container">
@@ -233,6 +329,32 @@ onUnmounted(() => {
         </div>
 
         <div class="nav-actions">
+          <div v-if="auth.authRequired" class="nav-user">
+            <span class="nav-user-name" :title="`Signed in as ${auth.user}`">{{
+              auth.user
+            }}</span>
+            <button
+              class="btn-icon"
+              title="Sign out"
+              aria-label="Sign out"
+              @click="handleSignOut"
+            >
+              <svg
+                width="18"
+                height="18"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+                <polyline points="16 17 21 12 16 7" />
+                <line x1="21" y1="12" x2="9" y2="12" />
+              </svg>
+            </button>
+          </div>
           <button
             class="btn-icon"
             @click="themeStore.cycleTheme()"
@@ -412,11 +534,13 @@ onUnmounted(() => {
             <WorldMap :countries="countries" />
           </section>
 
-          <!-- Recent Reports Table -->
+          <!-- Reports, grouped by domain (default) or organization -->
           <section class="section">
             <RecentReports
               :reports="reports"
+              :domains="domains"
               @view-details="openReportDetails"
+              @view-domain="openDomainOverview"
             />
           </section>
         </template>
@@ -440,6 +564,16 @@ onUnmounted(() => {
       :report="selectedReport"
       :loading="loadingDetail"
       @close="closeDrawer"
+    />
+
+    <!-- Per-domain Overview Drawer -->
+    <DomainDrawer
+      :is-open="domainDrawerOpen"
+      :domain="selectedDomain"
+      :overview="domainOverview"
+      :loading="loadingDomain"
+      @close="closeDomainDrawer"
+      @view-report="openReportFromDomain"
     />
 
     <!-- Settings Modal -->
@@ -554,7 +688,7 @@ onUnmounted(() => {
 }
 
 .nav-container {
-  max-width: 1200px;
+  max-width: 1440px;
   margin: 0 auto;
   padding: 0 24px;
   height: 56px;
@@ -614,6 +748,49 @@ onUnmounted(() => {
   gap: 8px;
 }
 
+.nav-user {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-left: 8px;
+  margin-left: 4px;
+  border-left: 1px solid var(--border-subtle);
+}
+
+.nav-user-name {
+  font-size: 0.8125rem;
+  font-weight: 500;
+  color: var(--text-muted);
+  max-width: 120px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* --- Boot screen (session check) --- */
+.boot-screen {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-app);
+}
+
+.boot-spinner {
+  width: 34px;
+  height: 34px;
+  border: 3px solid var(--border-subtle);
+  border-top-color: var(--c-primary);
+  border-radius: 50%;
+  animation: boot-spin 0.9s linear infinite;
+}
+
+@keyframes boot-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 .nav-github {
   display: flex;
   align-items: center;
@@ -656,7 +833,7 @@ onUnmounted(() => {
 }
 
 .container {
-  max-width: 1200px;
+  max-width: 1440px;
   margin: 0 auto;
   padding: 0 24px;
 }
@@ -710,7 +887,7 @@ onUnmounted(() => {
 /* --- Sources + Map Layout --- */
 .sources-map-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr);
   gap: 24px;
   align-items: start;
 }
@@ -946,6 +1123,16 @@ onUnmounted(() => {
 
   .nav-title {
     display: none;
+  }
+
+  .nav-user-name {
+    display: none;
+  }
+
+  .nav-user {
+    border-left: none;
+    padding-left: 0;
+    margin-left: 0;
   }
 
   .nav-link span {
